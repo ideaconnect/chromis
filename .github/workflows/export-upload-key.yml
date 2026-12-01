@@ -1,0 +1,89 @@
+# Exports the Play upload key from the google-play environment's secrets, so it can be backed
+# up or used to sign another build. GitHub never shows a secret again, so this is the only way
+# to get the key back out of CI.
+#
+# This repository is public: anyone can read the run's log and download its artifact. So the
+# key is never printed, and the artifact holds it only encrypted (CMS, AES-256, RSA-OAEP) to a
+# certificate you pass in. Only the holder of that certificate's private key can open it.
+#
+# 1. Make a recipient key pair on your own machine:
+#      openssl req -x509 -newkey rsa:4096 -nodes -keyout recipient.key -out recipient.pem \
+#        -days 7 -subj "/CN=Chromis upload key export"
+# 2. Run this workflow on main with the certificate, base64-encoded on one line:
+#      gh workflow run export-upload-key.yml --ref main -f recipient="$(base64 -w0 recipient.pem)"
+# 3. Download and decrypt it:
+#      gh run download <run id> -n upload-key-encrypted
+#      openssl cms -decrypt -binary -inform DER -in upload-key.p7m -inkey recipient.key \
+#        -out upload-key.tar
+#    upload-key.tar holds upload.jks and upload.properties (alias and passwords).
+# 4. Delete the artifact (or the run) once you have it, and keep the key offline.
+name: Export upload key
+
+on:
+  workflow_dispatch:
+    inputs:
+      recipient:
+        description: Recipient certificate (PEM, base64-encoded on one line)
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    name: encrypt the upload key
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: google-play
+    steps:
+      - name: Encrypt the keystore to the recipient
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.UPLOAD_KEYSTORE_PASSWORD }}
+          UPLOAD_KEY_ALIAS: ${{ secrets.UPLOAD_KEY_ALIAS }}
+          UPLOAD_KEY_PASSWORD: ${{ secrets.UPLOAD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in UPLOAD_KEYSTORE_BASE64 UPLOAD_KEYSTORE_PASSWORD UPLOAD_KEY_ALIAS \
+              UPLOAD_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The secret $name is not set in the google-play environment"
+              exit 1
+            fi
+          done
+
+          work="$RUNNER_TEMP/export"
+          mkdir -p "$work/key"
+          printf '%s' "$RECIPIENT" | tr -d '[:space:]' | base64 --decode > "$work/recipient.pem"
+          echo "Encrypting to:"
+          openssl x509 -in "$work/recipient.pem" -noout -subject -enddate -fingerprint -sha256
+
+          printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '[:space:]' \
+            | base64 --decode > "$work/key/upload.jks"
+          {
+            printf 'keyAlias=%s\n' "$UPLOAD_KEY_ALIAS"
+            printf 'storePassword=%s\n' "$UPLOAD_KEYSTORE_PASSWORD"
+            printf 'keyPassword=%s\n' "$UPLOAD_KEY_PASSWORD"
+          } > "$work/key/upload.properties"
+
+          # The certificate is public; its fingerprints show which key this is, so it can be
+          # matched with Play Console's upload key certificate before anyone decrypts.
+          echo "Upload key certificate:"
+          keytool -list -v -keystore "$work/key/upload.jks" \
+            -storepass:env UPLOAD_KEYSTORE_PASSWORD -alias "$UPLOAD_KEY_ALIAS" \
+            | grep -E '^(Owner|Valid from|\s+SHA1|\s+SHA256):'
+
+          tar -C "$work/key" -cf "$work/upload-key.tar" upload.jks upload.properties
+          openssl cms -encrypt -binary -aes256 -in "$work/upload-key.tar" -outform DER \
+            -out upload-key.p7m -recip "$work/recipient.pem" -keyopt rsa_padding_mode:oaep
+          shred -u "$work/key/upload.jks" "$work/key/upload.properties" "$work/upload-key.tar"
+
+      - name: Upload the encrypted key
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upload-key-encrypted
+          path: upload-key.p7m
+          if-no-files-found: error
+          retention-days: 1
