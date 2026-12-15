@@ -56,10 +56,7 @@ void main() {
     );
   }
 
-  Future<ByteData> rasterizeExport(
-    Frame frame, {
-    int canvasSide = side,
-  }) async {
+  Future<ByteData> rasterizeExport(Frame frame, {int canvasSide = side}) async {
     final image = await ProjectRenderer.renderImageSized(
       frame,
       canvasWidth: canvasSide,
@@ -524,23 +521,24 @@ void main() {
     // drop shadow all stay clear of.
     bool captionInk(Color c) => c.r > 0.6 && c.g < 0.4 && c.b < 0.4;
 
-    testWidgets('a bubble caption under the app theme is as wide as the export', (
-      tester,
-    ) async {
-      await tester.runAsync(() async {
-        final export = await rasterizeExport(
-          scaledBubble,
-          canvasSide: bigCanvas,
-        );
-        final preview = await rasterizeCanvas(
-          tester,
-          scaledBubble,
-          canvasSide: bigCanvas,
-          appTheme: true,
-        );
-        expectSameInk(export, preview, captionInk);
-      });
-    });
+    testWidgets(
+      'a bubble caption under the app theme is as wide as the export',
+      (tester) async {
+        await tester.runAsync(() async {
+          final export = await rasterizeExport(
+            scaledBubble,
+            canvasSide: bigCanvas,
+          );
+          final preview = await rasterizeCanvas(
+            tester,
+            scaledBubble,
+            canvasSide: bigCanvas,
+            appTheme: true,
+          );
+          expectSameInk(export, preview, captionInk);
+        });
+      },
+    );
 
     testWidgets('a bubble caption ignores the device text scale', (
       tester,
