@@ -24,10 +24,10 @@ import 'package:flutter_test/flutter_test.dart';
 /// Each case paints the same layer twice into the same 420 x 336 picture: once
 /// in a 2x box, and once in a 0.05x box under a 40x canvas scale. The fill and
 /// the outline are opaque colours nothing else uses, so each pixel sorts into
-/// fill, outline or neither. The grey drop shadow stays out of the comparison:
-/// its elevation does not follow the canvas scale, so it differs between the
-/// two boxes whatever the painter does. Anything beyond edge anti-aliasing is
-/// a length that does not follow the box.
+/// fill, outline or neither. The drop shadow is compared too, by the alpha of
+/// every pixel that is neither in both pictures: its offset and its blur are
+/// lengths like any other (#73). Anything beyond edge anti-aliasing is a
+/// length that does not follow the box.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -42,6 +42,16 @@ void main() {
   /// 14 px while the length guards follow the box) changes at least 1754 in
   /// every case it turns red.
   const maxDiffering = 20;
+
+  /// A shadow pixel differs when its alpha moves by more than this many
+  /// levels of 255 between the two boxes.
+  const alphaTolerance = 2;
+
+  /// More pixels than this may not change their shadow alpha between the two
+  /// boxes. They differ in at most 1 here (Flutter 3.44, in one whisper
+  /// case); `main`'s `drawShadow`, the mildest wrong shape this was checked
+  /// against that turns every case red, differs in at least 15074.
+  const maxShadowDiffering = 20;
 
   Future<Uint8List> paint(BubbleLayer layer, double box, double zoom) async {
     final recorder = ui.PictureRecorder();
@@ -76,15 +86,13 @@ void main() {
     // A tip inside the body - no tail at either scale (#74).
     'a tip inside the body': Offset(0.1, -1.0),
   };
-  const shapes = [
-    BubbleShape.speech,
-    BubbleShape.whisper,
-    BubbleShape.shout,
-    BubbleShape.thought,
-  ];
 
-  for (final shape in shapes) {
-    for (final tail in tails.entries) {
+  for (final shape in BubbleShape.values) {
+    // The caption draws no tail, so one of them covers it.
+    final cases = shape == BubbleShape.caption
+        ? {'no tail': tails.values.first}
+        : tails;
+    for (final tail in cases.entries) {
       test(
         '${shape.name}, ${tail.key}: a 0.05x box draws the 2x shape',
         () async {
@@ -101,10 +109,23 @@ void main() {
 
           final counts = [0, 0, 0];
           var differing = 0;
+          var shadow = 0;
+          var shadowDiffering = 0;
+          var worstAlpha = 0;
           for (var i = 0; i < big.length; i += 4) {
             final a = classOf(big, i);
             counts[a]++;
-            if (a != classOf(small, i)) differing++;
+            final b = classOf(small, i);
+            if (a != b) {
+              differing++;
+            } else if (a == 0) {
+              if (big[i + 3] > 0 && big[i] + big[i + 1] + big[i + 2] == 0) {
+                shadow++;
+              }
+              final delta = (big[i + 3] - small[i + 3]).abs();
+              if (delta > worstAlpha) worstAlpha = delta;
+              if (delta > alphaTolerance) shadowDiffering++;
+            }
           }
           expect(
             counts[1],
@@ -116,12 +137,21 @@ void main() {
             greaterThan(0),
             reason: 'the 2x box paints no outline',
           );
+          expect(shadow, greaterThan(0), reason: 'the 2x box paints no shadow');
           expect(
             differing,
             lessThanOrEqualTo(maxDiffering),
             reason:
                 '$differing pixels are fill, outline or neither in one box and '
                 'not in the other (2x: ${counts[1]} fill, ${counts[2]} outline)',
+          );
+          expect(
+            shadowDiffering,
+            lessThanOrEqualTo(maxShadowDiffering),
+            reason:
+                '$shadowDiffering pixels outside the fill and the outline '
+                'change their alpha by more than $alphaTolerance between the '
+                'boxes, the worst by $worstAlpha (2x: $shadow shadow pixels)',
           );
         },
       );

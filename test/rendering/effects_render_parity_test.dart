@@ -56,12 +56,16 @@ void main() {
     );
   }
 
-  Future<ByteData> rasterizeExport(Frame frame, {int canvasSide = side}) async {
+  Future<ByteData> rasterizeExport(
+    Frame frame, {
+    int canvasSide = side,
+    int outputSide = side,
+  }) async {
     final image = await ProjectRenderer.renderImageSized(
       frame,
       canvasWidth: canvasSide,
       canvasHeight: canvasSide,
-      outputWidth: side,
+      outputWidth: outputSide,
     );
     try {
       return (await image.toByteData())!;
@@ -81,6 +85,9 @@ void main() {
   /// defaults, the canvas sees an empty default text style and no scaling -
   /// all that the export's `TextPainter`s ever see - so a caption that takes
   /// either from its surroundings cannot show up without them.
+  ///
+  /// [pixelRatio] renders the canvas the way a phone's screen does: under a
+  /// scale that the painters' pictures only meet when they are drawn.
   Future<ByteData> rasterizeCanvas(
     WidgetTester tester,
     Frame frame, {
@@ -88,6 +95,7 @@ void main() {
     int canvasSide = side,
     bool appTheme = false,
     double textScale = 1,
+    double pixelRatio = 1,
   }) async {
     final key = GlobalKey();
     Widget canvas = ProjectCanvas(
@@ -141,7 +149,7 @@ void main() {
     );
     final boundary =
         key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
-    final image = await boundary.toImage();
+    final image = await boundary.toImage(pixelRatio: pixelRatio);
     try {
       return (await image.toByteData())!;
     } finally {
@@ -616,6 +624,71 @@ void main() {
           reason: 'the $surface draws no tail fill at (154, 155): $tail',
         );
       }
+    });
+  });
+
+  // #73. A phone draws the editor's pictures under its device pixel ratio,
+  // and an export at the output size with no ratio at all, so the bubble's
+  // drop shadow has one shape in both only if every length of it follows the
+  // canvas matrix. `drawShadow` took view 0's ratio and an elevation instead
+  // and nothing from the matrix, so an export's shadow came out that ratio
+  // times the editor's. flutter_tester's view has ratio 3: the editor renders
+  // at 3 here and the export at three times the output, 720 px both, and a
+  // shadow built from the ratio gets the same 3 on both sides - the review
+  // reads for that one.
+  testWidgets('a bubble drop shadow is the same at every pixel ratio', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      const frame = Frame(
+        id: 'f',
+        layers: [
+          BubbleLayer(
+            id: 'b3',
+            name: 'b3',
+            fillColor: red,
+            strokeColor: Color(0xFF0000FF),
+            transform: LayerTransform(position: Offset(120, 105)),
+          ),
+        ],
+      );
+      final export = await rasterizeExport(frame, outputSide: 3 * side);
+      final preview = await rasterizeCanvas(tester, frame, pixelRatio: 3);
+      final a = export.buffer.asUint8List(
+        export.offsetInBytes,
+        export.lengthInBytes,
+      );
+      final b = preview.buffer.asUint8List(
+        preview.offsetInBytes,
+        preview.lengthInBytes,
+      );
+      expect(b.length, a.length, reason: 'the two pictures differ in size');
+
+      // Black at any alpha, or nothing: the shadow and the empty canvas
+      // around it. The fill, the outline and their edges all carry colour.
+      bool shadowOrEmpty(Uint8List d, int i) => d[i] + d[i + 1] + d[i + 2] == 0;
+      // A pixel differs when its alpha moves by more than 2 levels of 255.
+      // The two surfaces differ in none (Flutter 3.44); `main`'s
+      // `drawShadow` differs in 36033, and the mildest wrong shape this was
+      // checked against (the drop a fixed 4 px, the blur in box units) in
+      // 4159.
+      const maxDiffering = 20;
+      var shadow = 0, differing = 0, worst = 0;
+      for (var i = 0; i < a.length; i += 4) {
+        if (!shadowOrEmpty(a, i) || !shadowOrEmpty(b, i)) continue;
+        if (a[i + 3] > 0) shadow++;
+        final delta = (a[i + 3] - b[i + 3]).abs();
+        if (delta > worst) worst = delta;
+        if (delta > 2) differing++;
+      }
+      expect(shadow, greaterThan(0), reason: 'the export paints no shadow');
+      expect(
+        differing,
+        lessThanOrEqualTo(maxDiffering),
+        reason:
+            '$differing shadow pixels differ between the canvas and the '
+            'export, the worst by $worst of 255 ($shadow in the export)',
+      );
     });
   });
 }
