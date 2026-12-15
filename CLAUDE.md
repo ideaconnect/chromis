@@ -139,6 +139,21 @@ cannot see the theme's spacing - the bare `Directionality` the other parity
 tests use has an empty default style - which is why they stayed green through
 #69. The image placeholder's label is UI text and keeps both.
 
+`BubblePainter` paints the box it is given, and the editor gives it the
+canvas-on-screen scale (a box about 12 px wide for a photo-sized canvas shown
+on a phone) while the export gives it the output scale; the layer's own scale
+is applied only afterwards. So every length in the painter must be a fraction
+of the box it paints - one `boxUnit` (`size.width / kBubbleBaseSize.width`)
+for the guards and offsets that were pixels. A length in pixels draws a
+different shape on every surface: the tail's 4 px length guard dropped the tail
+the user was aiming in the editor while the export drew it (#70). The same goes
+for what the engine measures in the path's own units: the whisper's dashes are
+measured on the base-size outline. `test/rendering/bubble_painter_scale_test.dart`
+holds it, painting each shape in a 2x box and in a 0.05x box under a 40x
+canvas scale and comparing fill and outline pixel by pixel. The drop shadow is
+the exception it leaves out: `drawShadow`'s elevation does not follow the
+canvas scale.
+
 ### Layer placement
 
 **Adjust is a panel for any layer, not only a photo.** Its top half - Scale,
