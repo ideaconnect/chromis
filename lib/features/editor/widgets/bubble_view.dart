@@ -177,6 +177,17 @@ class BubblePainter extends CustomPainter {
 
   final BubbleLayer layer;
 
+  /// The drop shadow in base-box units: how far below the outline it falls,
+  /// and the blur's sigma. With the colour, these were fitted to the
+  /// `drawShadow` they replaced, as an export at layer scale 1 drew it under
+  /// flutter_tester (view ratio 3), so the goldens keep their look: over the
+  /// five shapes the closest alpha came from a 10-10.5 drop, a 7.25-7.5 sigma
+  /// and an alpha of 19-20, and at these round values the darkest shadow
+  /// pixel is 19 of 255, the old one's 18-21 (#73).
+  static const double shadowDrop = 10;
+  static const double shadowSigma = 7.5;
+  static const Color shadowColor = Color(0x14000000);
+
   @override
   void paint(Canvas canvas, Size size) {
     // Nothing to draw, and every length below is a multiple of the box: an
@@ -206,13 +217,29 @@ class BubblePainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round
       ..color = layer.strokeColor;
 
-    // Soft drop shadow for the comic feel - elevation scales with the box
-    // so preview and 512-px export keep the same proportion (#79).
-    canvas.drawShadow(
-      path,
-      const Color(0x55000000),
-      size.shortestSide * 0.024,
-      false,
+    // Soft drop shadow for the comic feel: the outline moved down and
+    // blurred, both lengths in box units like every other here (#73). Not
+    // `canvas.drawShadow`: it takes two inputs, an elevation and the device
+    // pixel ratio of view 0, and nothing from the canvas matrix, while the
+    // layer's scale reaches this picture only through the matrix (and a
+    // phone's ratio only when the editor's picture is drawn). So that shadow
+    // shrank as the layer grew, and an export's came out the ratio times the
+    // editor's, on Skia and on Impeller alike. An elevation times the
+    // matrix's scale does not fix it: the matrix holds no device ratio, and
+    // on Skia it still missed most shapes. A mask blur and a shifted path
+    // follow the matrix on both renderers.
+    //
+    // The drop is turned back by the layer's own rotation, which every
+    // surface applies after this painter, so the shadow falls down the page
+    // as `drawShadow`'s did, the same way for every bubble on it.
+    final rotation = layer.transform.rotation;
+    canvas.drawPath(
+      path.shift(
+        Offset(math.sin(rotation), math.cos(rotation)) * (shadowDrop * boxUnit),
+      ),
+      Paint()
+        ..color = shadowColor
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, shadowSigma * boxUnit),
     );
     canvas.drawPath(path, fill);
     if (layer.shape == BubbleShape.whisper) {
