@@ -178,14 +178,22 @@ class BubblePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Nothing to draw, and every length below is a multiple of the box: an
+    // empty one would turn them into NaN.
+    if (size.isEmpty) return;
     final body = bubbleBodyRect(size);
+    // One base-box unit in this painter's pixels. The editor paints the box at
+    // the canvas-on-screen scale and the export at the output scale, so every
+    // length here is a multiple of the box: a length in pixels draws a
+    // different shape on every surface (#70).
+    final boxUnit = size.width / kBubbleBaseSize.width;
     final path = switch (layer.shape) {
-      BubbleShape.speech => _speech(body, size),
+      BubbleShape.speech => _speech(body, size, boxUnit),
       BubbleShape.thought => _thought(body, size),
-      BubbleShape.shout => _shout(body, size),
+      BubbleShape.shout => _shout(body, size, boxUnit),
       BubbleShape.caption => _captionBox(body),
       // Same silhouette as speech; the outline goes dashed below (#80).
-      BubbleShape.whisper => _speech(body, size),
+      BubbleShape.whisper => _speech(body, size, boxUnit),
     };
 
     final fill = Paint()
@@ -212,6 +220,7 @@ class BubblePainter extends CustomPainter {
           path,
           size.shortestSide * 0.055,
           size.shortestSide * 0.035,
+          boxUnit,
         ),
         stroke..strokeCap = StrokeCap.round,
       );
@@ -220,22 +229,40 @@ class BubblePainter extends CustomPainter {
     }
 
     if (layer.shape == BubbleShape.thought) {
-      _thoughtDots(canvas, body, size, fill, stroke);
+      _thoughtDots(canvas, body, size, boxUnit, fill, stroke);
     }
   }
 
   /// Rebuilds [source]'s outline as dash segments (whisper).
-  static Path _dashedOutline(Path source, double dash, double gap) {
+  ///
+  /// The outline is measured at the base box's size and the dashes scaled
+  /// back to [boxUnit]: path measuring follows a curve only to within a fixed
+  /// distance in the path's own units, so measured in a small box (the
+  /// editor's, on a big canvas) the dashes landed elsewhere than in an export
+  /// (#70).
+  static Path _dashedOutline(
+    Path source,
+    double dash,
+    double gap,
+    double boxUnit,
+  ) {
+    final base = source.transform(
+      Matrix4.diagonal3Values(1 / boxUnit, 1 / boxUnit, 1).storage,
+    );
+    final baseDash = dash / boxUnit;
+    final baseGap = gap / boxUnit;
     final dashed = Path();
-    for (final metric in source.computeMetrics()) {
+    for (final metric in base.computeMetrics()) {
       var distance = 0.0;
       while (distance < metric.length) {
-        final end = math.min(distance + dash, metric.length);
+        final end = math.min(distance + baseDash, metric.length);
         dashed.addPath(metric.extractPath(distance, end), Offset.zero);
-        distance = end + gap;
+        distance = end + baseGap;
       }
     }
-    return dashed;
+    return dashed.transform(
+      Matrix4.diagonal3Values(boxUnit, boxUnit, 1).storage,
+    );
   }
 
   /// Tail-less rounded narration box (#80).
@@ -247,10 +274,11 @@ class BubblePainter extends CustomPainter {
   Offset _tailTip(Size size) => bubbleTailTip(layer, size);
 
   /// The point where the center→[tip] ray leaves the body ellipse, used to
-  /// anchor tails/dots for any direction.
-  static Offset _ellipseEdge(Rect body, Offset tip) {
+  /// anchor tails/dots for any direction. [boxUnit] is one base-box unit in
+  /// painter pixels (see [paint]).
+  static Offset _ellipseEdge(Rect body, Offset tip, double boxUnit) {
     final d = tip - body.center;
-    if (d.distance < 1) return body.bottomCenter;
+    if (d.distance < boxUnit) return body.bottomCenter;
     final rx = body.width / 2;
     final ry = body.height / 2;
     final k =
@@ -260,15 +288,20 @@ class BubblePainter extends CustomPainter {
 
   /// A triangular tail from just inside the body edge to [tip], unioned with
   /// the body path so any direction yields one clean outline (#78).
-  static Path _tailTriangle(Rect body, Offset tip, {double halfWidth = 0}) {
-    final edge = _ellipseEdge(body, tip);
+  static Path _tailTriangle(
+    Rect body,
+    Offset tip,
+    double boxUnit, {
+    double halfWidth = 0,
+  }) {
+    final edge = _ellipseEdge(body, tip, boxUnit);
     final d = tip - edge;
-    if (d.distance < 4) return Path();
+    if (d.distance < 4 * boxUnit) return Path();
     final unit = d / d.distance;
     final perp = Offset(-unit.dy, unit.dx);
     final half = halfWidth > 0 ? halfWidth : body.width * 0.12;
     // Pull the base inward so the union fully swallows it.
-    final base = edge - unit * math.min(14, d.distance / 2);
+    final base = edge - unit * math.min(14 * boxUnit, d.distance / 2);
     return Path()
       ..moveTo(base.dx + perp.dx * half, base.dy + perp.dy * half)
       ..lineTo(tip.dx, tip.dy)
@@ -276,10 +309,10 @@ class BubblePainter extends CustomPainter {
       ..close();
   }
 
-  Path _speech(Rect body, Size size) {
+  Path _speech(Rect body, Size size, double boxUnit) {
     final r = Radius.circular(body.height * 0.42);
     final bodyPath = Path()..addRRect(RRect.fromRectAndRadius(body, r));
-    final tail = _tailTriangle(body, _tailTip(size));
+    final tail = _tailTriangle(body, _tailTip(size), boxUnit);
     return tail.getBounds().isEmpty
         ? bodyPath
         : Path.combine(PathOperation.union, bodyPath, tail);
@@ -312,13 +345,14 @@ class BubblePainter extends CustomPainter {
     Canvas canvas,
     Rect body,
     Size size,
+    double boxUnit,
     Paint fill,
     Paint stroke,
   ) {
     final tip = _tailTip(size);
     // The chain starts where the tail leaves the body - following the tail's
     // direction instead of always hanging from bottom-center (#78).
-    final start = _ellipseEdge(body, tip);
+    final start = _ellipseEdge(body, tip, boxUnit);
     for (var i = 0; i < 3; i++) {
       final t = (i + 1) / 4;
       final c = Offset.lerp(start, tip, t)!;
@@ -328,7 +362,7 @@ class BubblePainter extends CustomPainter {
     }
   }
 
-  Path _shout(Rect body, Size size) {
+  Path _shout(Rect body, Size size, double boxUnit) {
     // Spiky "burst" star around the body ellipse.
     final center = body.center;
     final rx = body.width / 2;
@@ -352,13 +386,13 @@ class BubblePainter extends CustomPainter {
 
     // A jagged lightning-style tail - shout no longer ignores the tail (#78).
     final tip = _tailTip(size);
-    final edge = _ellipseEdge(body, tip);
+    final edge = _ellipseEdge(body, tip, boxUnit);
     final d = tip - edge;
-    if (d.distance < 10) return star;
+    if (d.distance < 10 * boxUnit) return star;
     final unit = d / d.distance;
     final perp = Offset(-unit.dy, unit.dx);
     final half = body.width * 0.10;
-    final base = edge - unit * math.min(14, d.distance / 2);
+    final base = edge - unit * math.min(14 * boxUnit, d.distance / 2);
     final kinkOut = Offset.lerp(base, tip, 0.55)! + perp * (half * 0.55);
     final kinkBack = Offset.lerp(base, tip, 0.45)! - perp * (half * 0.55);
     final tail = Path()
