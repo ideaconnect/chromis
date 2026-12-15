@@ -641,13 +641,16 @@ void main() {
           fullInk.box.right / shrink,
           fullInk.box.bottom / shrink,
         );
-        // Each edge of the box, in the editor's pixels. The editor lays this
-        // caption out at a font of about 1 px, where the paragraph rounds each
-        // line's height to a whole pixel (1.0 against 1.07), so its 7 lines
-        // stand 63 px tall here and the export's 69: the top edges are 5 px
-        // apart and the other three within 1 px (Flutter 3.44). The 6 px floor
-        // put them up to 19.7 px apart.
-        const maxEdgeGap = 6.0;
+        // Each edge of the box, in the editor's pixels. Every surface lays
+        // the caption out at the base box and scales the drawing, so the
+        // editor draws the 100% export's 7 lines of 11 base units: the top
+        // and bottom edges agree, and the sides are 0.7 px apart where the
+        // export's glyph edges land between this grid's pixels (Flutter
+        // 3.44). Laid out at the editor's font of about 1 px, the paragraph
+        // rounded each line's height to a whole pixel (1.0 against 1.07), and
+        // the top edges were 5 px apart (#79); the 6 px floor put them up to
+        // 19.7 px apart (#77).
+        const maxEdgeGap = 1.0;
         expect(
           [canvas.left, canvas.top, canvas.right, canvas.bottom],
           [
@@ -659,6 +662,75 @@ void main() {
           reason:
               'the canvas inks $canvas, the 100% export $atTenth at a tenth '
               'of its size',
+        );
+      });
+    });
+
+    // #79. A caption too long for the 6-unit floor is capped to whole lines
+    // and ellipsized. The editor's paragraph then clips itself to its own box,
+    // which cuts the part of the last line's glyphs that hangs below the
+    // line's rounded height; the export's TextPainter was clipped only to the
+    // caption box, so a 100% export drew 5 px more below this caption than
+    // the editor shown at the same size. At the editor's 240 px that is under
+    // a pixel, so the editor is also rendered at ten times its pixels and
+    // compared with the 100% export.
+    testWidgets('a capped bubble caption is cut the same in both paths', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final frame = Frame(
+          id: 'f',
+          layers: [
+            BubbleLayer(
+              id: 'b6',
+              name: 'b6',
+              shape: BubbleShape.caption,
+              text: List.filled(40, 'far too long').join(' '),
+              textColor: const Color(0xFFFF0000),
+              transform: const LayerTransform(
+                position: Offset(1200, 1200),
+                scale: 9,
+              ),
+            ),
+          ],
+        );
+        final preview = await rasterizeCanvas(
+          tester,
+          frame,
+          canvasSide: bigCanvas,
+        );
+        final export = await rasterizeExport(frame, canvasSide: bigCanvas);
+        expectSameInk(export, preview, captionInk);
+
+        final large = await rasterizeCanvas(
+          tester,
+          frame,
+          canvasSide: bigCanvas,
+          pixelRatio: bigCanvas / side,
+        );
+        final full = await rasterizeExport(
+          frame,
+          canvasSide: bigCanvas,
+          outputSide: bigCanvas,
+        );
+        final canvas = inkOf(large, captionInk, width: bigCanvas).box;
+        final fullInk = inkOf(full, captionInk, width: bigCanvas);
+        expect(
+          fullInk.count,
+          greaterThan(0),
+          reason: 'the 100% export inks no caption',
+        );
+        expect(
+          [canvas.left, canvas.top, canvas.right, canvas.bottom],
+          [
+            closeTo(fullInk.box.left, 1),
+            closeTo(fullInk.box.top, 1),
+            closeTo(fullInk.box.right, 1),
+            closeTo(fullInk.box.bottom, 1),
+          ],
+          reason:
+              'the canvas at ten times its pixels inks $canvas, the 100% '
+              'export ${fullInk.box}',
         );
       });
     });

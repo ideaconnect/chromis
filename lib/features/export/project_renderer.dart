@@ -380,14 +380,16 @@ abstract final class ProjectRenderer {
     BubblePainter(layer).paint(canvas, size);
     // Caption centred in the body rect - the SAME auto-fit as BubbleView, so
     // a long caption that wraps in the editor wraps identically in the
-    // exported image instead of spilling outside the bubble (#79). It is
-    // measured at the base box and scaled to the output, so every export size
-    // gives the caption the same share of the bubble as the editor (#77).
-    final captionRect = bubbleBodyRect(size).deflate(10 * scale);
-    final (:fontSize, :maxLines) = bubbleCaptionFit(layer, scale);
+    // exported image instead of spilling outside the bubble. It is laid out
+    // at the base box and the base fit, and only the drawing is scaled to the
+    // output: laid out at the scaled font, the paragraph rounded its lines to
+    // whole output pixels, so their pitch differed from the editor's and from
+    // every other export size (#79). At scale 1 nothing changes.
+    final captionRect = kBubbleCaptionRect;
+    final (:fontSize, :maxLines) = bubbleCaptionFit(layer);
     // Match BubbleView exactly: cap the line count + ellipsize a caption too
     // long to fit even at the floor size, and clip to the body rect, so it can
-    // never spill over the outline/tail in the exported image (#79 / WYSIWYG).
+    // never spill over the outline/tail in the exported image.
     final tp = TextPainter(
       text: TextSpan(
         text: layer.text,
@@ -404,15 +406,19 @@ abstract final class ProjectRenderer {
       maxLines: maxLines,
       ellipsis: '…',
     )..layout(maxWidth: captionRect.width);
-    canvas.save();
-    canvas.clipRect(captionRect);
-    tp.paint(
-      canvas,
-      Offset(
-        captionRect.center.dx - tp.width / 2,
-        captionRect.center.dy - tp.height / 2,
-      ),
+    final offset = Offset(
+      captionRect.center.dx - tp.width / 2,
+      captionRect.center.dy - tp.height / 2,
     );
+    canvas.save();
+    canvas.scale(scale);
+    canvas.clipRect(captionRect);
+    // A capped caption is clipped to its own paragraph as well, as the
+    // editor's RenderParagraph clips itself once it exceeds maxLines: that
+    // cuts what the last line's glyphs hang below its rounded height, which
+    // a 100% export drew and the editor did not (#79).
+    if (tp.didExceedMaxLines) canvas.clipRect(offset & tp.size);
+    tp.paint(canvas, offset);
     canvas.restore();
     canvas.restore();
   }
