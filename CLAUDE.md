@@ -163,17 +163,38 @@ that. Nothing in the painter may come from the device (no view ratio, no
 `MediaQuery`): `effects_render_parity_test.dart` renders the editor at pixel
 ratio 3 and the export at three times the output and compares the shadow, but
 the test view's ratio is fixed at 3, so a length multiplied by it passes there
-and only a review can see it. The caption's auto-fit follows the same rule.
-`bubbleCaptionFit` measures it at the base box with the layer's own Size and
-scales the result, so its 6-unit floor and its line cap are the same share of
-the bubble on every surface: `BubbleView` in the editor and its thumbnails,
-every export size and the export screen's preview, and the Bubble panel's
-"capped" hint, which asks it at scale 1. Measured in each surface's own
-pixels, the floor stopped a long caption at 6 px in the editor's 0.1 box - 60
-base units, one ellipsized line - while a 100% export wrapped it at about 10
-(#77). Two tests hold it: `bubble_view_test.dart` pumps `BubbleView` at three
-scales and compares the fitted size and the cap, and the parity test's long
-caption compares the editor with an export at the canvas's own size.
+and only a review can see it. The caption's auto-fit follows the same rule,
+and so does its paragraph. `bubbleCaptionFit` measures the fit at the base
+caption box (`kBubbleCaptionRect`, the base body inset by 10) with the layer's
+own Size and returns base numbers, so its 6-unit floor and its line cap are the
+same share of the bubble on every surface: `BubbleView` in the editor and its
+thumbnails, every export size and the export screen's preview, and the Bubble
+panel's "capped" hint. Measured in each surface's own pixels, the floor stopped
+a long caption at 6 px in the editor's 0.1 box - 60 base units, one ellipsized
+line - while a 100% export wrapped it at about 10 (#77). Every surface also
+lays the caption out at those base numbers in the base box and scales only the
+drawing: `BubbleView` puts a base-size `Text` in a `FittedBox`, and
+`_paintBubble` paints its `TextPainter` under `canvas.scale`. Laid out at the
+scaled font, the paragraph rounds each line's height to a whole pixel of that
+surface - `InternalLineMetrics::height()` is
+`::round((double)fDescent - fAscent + fLeading)` (`modules/skparagraph/src/Run.h`
+L480-481 at Skia e9ed4fc, the revision Flutter 3.44.9 pins) - so at the
+editor's font of about 1 px the lines were 1.0 against the export's 1.07 and
+the paragraph could outgrow the box the fit had measured (#79). A `textScaler`
+on a base-size `Text` lays it out at the scaled font again, so it is not the
+way to scale it. The line cap comes from
+the paragraph laid out at the fitted size: as many lines as fit in the base box
+by their measured heights (`bubbleCaptionMaxLines`), which for a caption the
+fit verified is all of them. `1.05 x size` is not a line's height - it cut the
+golden's caption, which fits at 16.6 on 5 lines of 17, to 4. A capped caption
+is clipped to its own paragraph in the export, as `RenderParagraph` clips
+itself in the editor. The tests that hold it: `bubble_view_test.dart` pumps
+`BubbleView` at four scales and compares the caption's rect in base units and
+its cap, checks that a caption that fits is not capped and that one too long
+for the floor stays capped inside its box; the parity test's long caption
+compares the editor with an export at the canvas's own size to within a pixel
+per edge, and its capped caption compares the editor at ten times its pixels
+with a 100% export.
 
 ### Layer placement
 

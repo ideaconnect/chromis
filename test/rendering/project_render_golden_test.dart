@@ -230,7 +230,9 @@ void main() {
           text: 'POW',
           scale: 0.6,
         ),
-        // Long enough to force the #79 shrink-and-clamp path.
+        // Long enough that the auto-fit shrinks it: it fits at 16.6 on 5
+        // lines, so it is not capped. It never reached the clamp; the cap of
+        // 4 lines from 1.05 x the size cut its last line until #79.
         bubble(
           'long',
           BubbleShape.caption,
