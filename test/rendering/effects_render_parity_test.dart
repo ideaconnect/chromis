@@ -47,8 +47,9 @@ void main() {
   const red = Color(0xFFFF0000);
   const cyan = Color(0xFF00FFFF);
 
-  Color pixelAt(ByteData data, int x, int y) {
-    final i = (y * side + x) * 4;
+  /// The pixel at ([x], [y]) of an image [width] pixels wide.
+  Color pixelAt(ByteData data, int x, int y, {int width = side}) {
+    final i = (y * width + x) * 4;
     return Color.fromARGB(
       data.getUint8(i + 3),
       data.getUint8(i),
@@ -184,12 +185,18 @@ void main() {
     }
   }
 
-  /// The box around every pixel [isInk] picks, and how many it picks.
-  ({Rect box, int count}) inkOf(ByteData data, bool Function(Color) isInk) {
-    var left = side, top = side, right = -1, bottom = -1, count = 0;
-    for (var y = 0; y < side; y++) {
-      for (var x = 0; x < side; x++) {
-        if (!isInk(pixelAt(data, x, y))) continue;
+  /// The box around every pixel [isInk] picks, and how many it picks, in an
+  /// image [width] pixels wide.
+  ({Rect box, int count}) inkOf(
+    ByteData data,
+    bool Function(Color) isInk, {
+    int width = side,
+  }) {
+    final height = data.lengthInBytes ~/ (4 * width);
+    var left = width, top = height, right = -1, bottom = -1, count = 0;
+    for (var y = 0; y < height; y++) {
+      for (var x = 0; x < width; x++) {
+        if (!isInk(pixelAt(data, x, y, width: width))) continue;
         count++;
         if (x < left) left = x;
         if (x > right) right = x;
@@ -577,6 +584,82 @@ void main() {
         final preview = await rasterizeCanvas(tester, frame, textScale: 2);
         // Fill and outline; the drop shadow is only a quarter opaque.
         expectSameInk(export, preview, (c) => c.a > 0.5);
+      });
+    });
+
+    // #77. The caption's auto-fit ran in painter pixels with a 6 px floor, so
+    // in the editor's 0.1 box this caption stopped shrinking at 6 px - 60 base
+    // units, one ellipsized line - while a 100% export fitted it at about 10
+    // base units on 7 lines. An export at the editor's own scale hits the same
+    // floor as the editor, which is why no test above, all 240 px out, could
+    // see it. So this one also exports at the canvas's own size, scale 1, and
+    // compares that caption at a tenth of its size with the editor's.
+    testWidgets('a long bubble caption fits the same at every output size', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        const frame = Frame(
+          id: 'f',
+          layers: [
+            BubbleLayer(
+              id: 'b5',
+              name: 'b5',
+              shape: BubbleShape.caption,
+              text:
+                  'this caption is far too long to fit in the bubble at its '
+                  'chosen size so the auto fit has to shrink it',
+              textColor: Color(0xFFFF0000),
+              transform: LayerTransform(position: Offset(1200, 1200), scale: 9),
+            ),
+          ],
+        );
+        final preview = await rasterizeCanvas(
+          tester,
+          frame,
+          canvasSide: bigCanvas,
+        );
+        final export = await rasterizeExport(frame, canvasSide: bigCanvas);
+        expectSameInk(export, preview, captionInk);
+
+        final full = await rasterizeExport(
+          frame,
+          canvasSide: bigCanvas,
+          outputSide: bigCanvas,
+        );
+        final fullInk = inkOf(full, captionInk, width: bigCanvas);
+        // The pixel count grows with the area, so only the box is compared.
+        expect(
+          fullInk.count,
+          greaterThan(0),
+          reason: 'the 100% export inks no caption',
+        );
+        const shrink = bigCanvas / side;
+        final canvas = inkOf(preview, captionInk).box;
+        final atTenth = Rect.fromLTRB(
+          fullInk.box.left / shrink,
+          fullInk.box.top / shrink,
+          fullInk.box.right / shrink,
+          fullInk.box.bottom / shrink,
+        );
+        // Each edge of the box, in the editor's pixels. The editor lays this
+        // caption out at a font of about 1 px, where the paragraph rounds each
+        // line's height to a whole pixel (1.0 against 1.07), so its 7 lines
+        // stand 63 px tall here and the export's 69: the top edges are 5 px
+        // apart and the other three within 1 px (Flutter 3.44). The 6 px floor
+        // put them up to 19.7 px apart.
+        const maxEdgeGap = 6.0;
+        expect(
+          [canvas.left, canvas.top, canvas.right, canvas.bottom],
+          [
+            closeTo(atTenth.left, maxEdgeGap),
+            closeTo(atTenth.top, maxEdgeGap),
+            closeTo(atTenth.right, maxEdgeGap),
+            closeTo(atTenth.bottom, maxEdgeGap),
+          ],
+          reason:
+              'the canvas inks $canvas, the 100% export $atTenth at a tenth '
+              'of its size',
+        );
       });
     });
   });

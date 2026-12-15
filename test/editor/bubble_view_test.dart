@@ -1,7 +1,8 @@
-import 'dart:ui';
+import 'dart:math' as math;
 
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/features/editor/widgets/bubble_view.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Guards the bubble geometry + caption-fitting helpers shared by the live
@@ -224,6 +225,64 @@ void main() {
       );
       expect(roomy, greaterThanOrEqualTo(tight));
       expect(roomy, lessThanOrEqualTo(maxSize));
+    });
+  });
+
+  // #77. The editor draws a bubble at the canvas-on-screen scale - about 0.1
+  // for a photo-sized canvas on a phone - and the export at the output scale.
+  // The fit used to run in painter pixels, so its 6.0 floor was a larger share
+  // of a smaller box: this caption came out at 10.2 base units with a cap of 8
+  // lines at scale 1, and at 60 with a cap of one line at 0.1. It pumps
+  // `BubbleView` itself, because a test of the fit helper alone stays green
+  // while the widget keeps a call of its own.
+  group('BubbleView caption fit', () {
+    // At the default Size, 26.
+    const layer = BubbleLayer(
+      id: 'b',
+      name: 'Bubble',
+      text:
+          'this caption is far too long to fit in the bubble at its chosen '
+          'size so the auto fit has to shrink it',
+    );
+    // One bisection step at the base box: the 6.0 floor to Size 26, halved
+    // seven times.
+    const step = (26 - 6.0) / 128;
+
+    testWidgets('a long caption is the same share of the box at every scale', (
+      tester,
+    ) async {
+      final fits = <double, ({double base, int? maxLines})>{};
+      for (final scale in const [1.0, 0.25, 0.1]) {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(
+              child: BubbleView(layer: layer, scale: scale),
+            ),
+          ),
+        );
+        final text = tester.widget<Text>(find.byType(Text));
+        fits[scale] = (
+          base: text.style!.fontSize! / scale,
+          maxLines: text.maxLines,
+        );
+      }
+      final bases = [for (final fit in fits.values) fit.base];
+      expect(
+        bases.reduce(math.max) - bases.reduce(math.min),
+        lessThanOrEqualTo(step),
+        reason: 'the fitted size in base units by scale: $fits',
+      );
+      expect(
+        bases,
+        everyElement(lessThan(layer.fontSize)),
+        reason: 'the caption does not fit at its Size: $fits',
+      );
+      expect(
+        {for (final fit in fits.values) fit.maxLines},
+        hasLength(1),
+        reason: 'the line cap by scale: $fits',
+      );
     });
   });
 }

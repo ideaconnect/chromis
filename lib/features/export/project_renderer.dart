@@ -380,14 +380,11 @@ abstract final class ProjectRenderer {
     BubblePainter(layer).paint(canvas, size);
     // Caption centred in the body rect - the SAME auto-fit as BubbleView, so
     // a long caption that wraps in the editor wraps identically in the
-    // exported image instead of spilling outside the bubble (#79).
+    // exported image instead of spilling outside the bubble (#79). It is
+    // measured at the base box and scaled to the output, so every export size
+    // gives the caption the same share of the bubble as the editor (#77).
     final captionRect = bubbleBodyRect(size).deflate(10 * scale);
-    final fontSize = bubbleFitFontSize(
-      text: layer.text,
-      fontFamily: layer.fontFamily,
-      maxSize: layer.fontSize * scale,
-      bounds: captionRect.size,
-    );
+    final (:fontSize, :maxLines) = bubbleCaptionFit(layer, scale);
     // Match BubbleView exactly: cap the line count + ellipsize a caption too
     // long to fit even at the floor size, and clip to the body rect, so it can
     // never spill over the outline/tail in the exported image (#79 / WYSIWYG).
@@ -404,7 +401,7 @@ abstract final class ProjectRenderer {
       ),
       textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
-      maxLines: bubbleCaptionMaxLines(fontSize, captionRect.height),
+      maxLines: maxLines,
       ellipsis: '…',
     )..layout(maxWidth: captionRect.width);
     canvas.save();
