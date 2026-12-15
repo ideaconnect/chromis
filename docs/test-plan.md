@@ -73,9 +73,12 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
 
 ### 1.4 Bubble geometry - `test/editor/bubble_view_test.dart`
 `kBubbleBaseSize`; `bubbleBodyRect` insets; `bubbleTailTip`↔`bubbleTailFromLocal`
-inverse within clamp; `bubbleCaptionMaxLines` (fontSize/height<=0 → 1);
+inverse within clamp; `bubbleCaptionMaxLines` (lines that fit by their measured
+heights, at least 1);
 `bubbleFitFontSize` (fits → maxSize; oversize → shrinks toward 6.0). *(TextPainter
-paths need the test binding.)*
+paths need the test binding.)* `BubbleView` at four scales: the caption's rect in
+base units and its cap; a caption that fits is not capped, one too long for the
+floor stays capped inside its box (#79).
 
 Creation is separate - `test/editor/bubble_creation_test.dart`: the Bubble dock
 entry opens the format picker (all five offered, each drawn by `BubblePainter`,
