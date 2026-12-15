@@ -150,9 +150,17 @@ the user was aiming in the editor while the export drew it (#70). The same goes
 for what the engine measures in the path's own units: the whisper's dashes are
 measured on the base-size outline. `test/rendering/bubble_painter_scale_test.dart`
 holds it, painting each shape in a 2x box and in a 0.05x box under a 40x
-canvas scale and comparing fill and outline pixel by pixel. The drop shadow is
-the exception it leaves out: `drawShadow`'s elevation does not follow the
-canvas scale.
+canvas scale and comparing fill and outline pixel by pixel, and the drop
+shadow by its alpha. That shadow is the outline moved down and blurred with a
+`MaskFilter.blur`, both in box units, because both follow the canvas matrix on
+Skia and on Impeller. `canvas.drawShadow` is out: it sizes its shadow from an
+elevation and the device pixel ratio of view 0 and takes nothing from the
+matrix, so its shadow shrank as the layer grew and an export's came out the
+ratio times the editor's (#73). Nothing in the painter may come from the
+device (no view ratio, no `MediaQuery`): `effects_render_parity_test.dart`
+renders the editor at pixel ratio 3 and the export at three times the output
+and compares the shadow, but the test view's ratio is fixed at 3, so a length
+multiplied by it passes there and only a review can see it.
 
 ### Layer placement
 
