@@ -163,7 +163,17 @@ that. Nothing in the painter may come from the device (no view ratio, no
 `MediaQuery`): `effects_render_parity_test.dart` renders the editor at pixel
 ratio 3 and the export at three times the output and compares the shadow, but
 the test view's ratio is fixed at 3, so a length multiplied by it passes there
-and only a review can see it.
+and only a review can see it. The caption's auto-fit follows the same rule.
+`bubbleCaptionFit` measures it at the base box with the layer's own Size and
+scales the result, so its 6-unit floor and its line cap are the same share of
+the bubble on every surface: `BubbleView` in the editor and its thumbnails,
+every export size and the export screen's preview, and the Bubble panel's
+"capped" hint, which asks it at scale 1. Measured in each surface's own
+pixels, the floor stopped a long caption at 6 px in the editor's 0.1 box - 60
+base units, one ellipsized line - while a 100% export wrapped it at about 10
+(#77). Two tests hold it: `bubble_view_test.dart` pumps `BubbleView` at three
+scales and compares the fitted size and the cap, and the parity test's long
+caption compares the editor with an export at the canvas's own size.
 
 ### Layer placement
 
