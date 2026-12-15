@@ -1581,9 +1581,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   ///
   /// Past that point the Size slider still moves and nothing on the canvas
   /// does, which reads as the control being broken. The fit is relative to the
-  /// bubble's own box - the layer's scale enlarges both together - so it is
-  /// measured at the base size; [bubbleFitFontSize] returns the requested size
-  /// exactly whenever it fits, so any shortfall is the cap.
+  /// bubble's own box - the layer's scale enlarges both together, and every
+  /// surface measures it at the base box and scales the result (#77) - so it is
+  /// asked at scale 1; [bubbleFitFontSize] returns the requested size exactly
+  /// whenever it fits, so any shortfall is the cap.
   ///
   /// Remembered against what it was measured from: the panel rebuilds on
   /// every frame of a drag, and the fit is up to eight text layouts that only
@@ -1595,15 +1596,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       size: bubble.fontSize,
     );
     if (key == _cappedFor) return _capped;
-    final bounds = bubbleBodyRect(kBubbleBaseSize).deflate(10).size;
-    _capped =
-        bubbleFitFontSize(
-          text: bubble.text,
-          fontFamily: bubble.fontFamily,
-          maxSize: bubble.fontSize,
-          bounds: bounds,
-        ) <
-        bubble.fontSize;
+    _capped = bubbleCaptionFit(bubble, 1).fontSize < bubble.fontSize;
     _cappedFor = key;
     return _capped;
   }

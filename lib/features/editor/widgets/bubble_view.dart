@@ -84,9 +84,12 @@ double bubbleFitFontSize({
   }
   // `lo` is the largest *tried* size that fits, but the 6.0 floor is returned
   // unverified: a pathologically long caption can overflow even at 6 pt. The
-  // render paths ([BubbleView] and ProjectRenderer._paintBubble) cap the line
-  // count via [bubbleCaptionMaxLines] + ellipsis and clip to the body so that
-  // floor can never paint over the outline/tail (#79 / WYSIWYG).
+  // floor is in the units of [bounds]; the caption's callers measure at the
+  // base box through [bubbleCaptionFit], so it is 6 base units, the same share
+  // of the bubble on every surface (#77). The render paths ([BubbleView] and
+  // ProjectRenderer._paintBubble) cap the line count via
+  // [bubbleCaptionMaxLines] + ellipsis and clip to the body so that floor can
+  // never paint over the outline/tail (#79 / WYSIWYG).
   return lo;
 }
 
@@ -99,6 +102,36 @@ int bubbleCaptionMaxLines(double fontSize, double height) {
   if (fontSize <= 0 || height <= 0) return 1;
   final lines = (height / (fontSize * 1.05)).floor();
   return lines < 1 ? 1 : lines;
+}
+
+/// The caption's auto-fit for a bubble whose box is drawn at [scale]: the font
+/// size to lay the caption out at, and its line cap.
+///
+/// The fit is measured at the base box ([kBubbleBaseSize], the caption inset
+/// by 10 units) with the layer's own Size, and the size is then scaled. The
+/// editor draws the box at the canvas-on-screen scale and the export at the
+/// output scale. Measured in each surface's own pixels, the 6.0 floor was a
+/// different share of the bubble on each: on a photo-sized canvas the editor
+/// drew a long caption larger than its Size, on one line, while a 100% export
+/// wrapped it small (#77). The line cap comes from the base numbers, so a
+/// rounding at an exact boundary cannot give one surface another cap. At scale
+/// 1 both numbers are the ones a fit in that surface's pixels gives. Shared by
+/// [BubbleView], the export renderer and the Bubble panel's hint.
+({double fontSize, int maxLines}) bubbleCaptionFit(
+  BubbleLayer layer,
+  double scale,
+) {
+  final bounds = bubbleBodyRect(kBubbleBaseSize).deflate(10).size;
+  final base = bubbleFitFontSize(
+    text: layer.text,
+    fontFamily: layer.fontFamily,
+    maxSize: layer.fontSize,
+    bounds: bounds,
+  );
+  return (
+    fontSize: base * scale,
+    maxLines: bubbleCaptionMaxLines(base, bounds.height),
+  );
 }
 
 /// Renders a [BubbleLayer] as crisp vector paths (a shape body + tail) with a
@@ -128,16 +161,12 @@ class BubbleView extends StatelessWidget {
     // The caption sits inside the body (upper ~68% of the box), padded.
     final bodyRect = bubbleBodyRect(size);
     final captionRect = bodyRect.deflate(10 * scale);
-    final fontSize = bubbleFitFontSize(
-      text: layer.text,
-      fontFamily: layer.fontFamily,
-      maxSize: layer.fontSize * scale,
-      bounds: captionRect.size,
-    );
-    // A caption too long to fit even at the floor size is capped to whole lines
-    // and ellipsized, then clipped to the body - so it can never paint over the
+    // The fit is measured at the base box and scaled, so the caption takes
+    // the same share of the bubble here as in every export (#77). A caption
+    // too long to fit even at the floor size is capped to whole lines and
+    // ellipsized, then clipped to the body - so it can never paint over the
     // outline/tail. Normal captions fit within maxLines and are unaffected.
-    final maxLines = bubbleCaptionMaxLines(fontSize, captionRect.height);
+    final (:fontSize, :maxLines) = bubbleCaptionFit(layer, scale);
     return SizedBox(
       width: size.width,
       height: size.height,
