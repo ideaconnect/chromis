@@ -224,13 +224,19 @@ class BubblePainter extends CustomPainter {
     // layer's scale reaches this picture only through the matrix (and a
     // phone's ratio only when the editor's picture is drawn). So that shadow
     // shrank as the layer grew, and an export's came out the ratio times the
-    // editor's. No elevation fixes it on both renderers: Skia makes the blur
-    // and the drop `ratio x elevation` device pixels, Impeller makes the blur
-    // the same way but moves the shadow inside the matrix, so an elevation
-    // times the matrix's scale squares Impeller's drop. A mask blur and a
-    // shifted path follow the matrix on both.
+    // editor's, on Skia and on Impeller alike. An elevation times the
+    // matrix's scale does not fix it: the matrix holds no device ratio, and
+    // on Skia it still missed most shapes. A mask blur and a shifted path
+    // follow the matrix on both renderers.
+    //
+    // The drop is turned back by the layer's own rotation, which every
+    // surface applies after this painter, so the shadow falls down the page
+    // as `drawShadow`'s did, the same way for every bubble on it.
+    final rotation = layer.transform.rotation;
     canvas.drawPath(
-      path.shift(Offset(0, shadowDrop * boxUnit)),
+      path.shift(
+        Offset(math.sin(rotation), math.cos(rotation)) * (shadowDrop * boxUnit),
+      ),
       Paint()
         ..color = shadowColor
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, shadowSigma * boxUnit),
