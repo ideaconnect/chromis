@@ -571,4 +571,51 @@ void main() {
       });
     });
   });
+
+  // #70. A bubble scaled up on a photo-sized canvas. Both surfaces paint the
+  // bubble's box at the canvas's scale - 240 / 4000 here, a box 12.6 px wide -
+  // and apply the layer's scale only afterwards, so a tail measured in painter
+  // pixels used to be dropped from BOTH, and comparing the two surfaces could
+  // not notice. This asserts the tail is there; `bubble_painter_scale_test`
+  // pins its shape.
+  testWidgets('a bubble scaled up on a big canvas keeps its tail', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      const frame = Frame(
+        id: 'f',
+        layers: [
+          BubbleLayer(
+            id: 'b2',
+            name: 'b2',
+            fillColor: red,
+            tail: Offset(0.671, 0.842),
+            transform: LayerTransform(position: Offset(2000, 2000), scale: 14),
+          ),
+        ],
+      );
+      final export = await rasterizeExport(frame, canvasSide: 4000);
+      final preview = await rasterizeCanvas(
+        tester,
+        frame,
+        canvasSide: 4000,
+        appTheme: true,
+      );
+      // 10 px below the body's outline and about 10 px inside both of the
+      // tail's edges.
+      for (final (surface, data) in [('export', export), ('canvas', preview)]) {
+        final tail = pixelAt(data, 154, 155);
+        expect(
+          [tail.a, tail.r, tail.g, tail.b],
+          [
+            closeTo(1, 0.02),
+            closeTo(1, 0.02),
+            closeTo(0, 0.02),
+            closeTo(0, 0.02),
+          ],
+          reason: 'the $surface draws no tail fill at (154, 155): $tail',
+        );
+      }
+    });
+  });
 }
