@@ -125,6 +125,20 @@ The widget half (`core/widgets/layer_effects_box.dart`) MUST use raw
 it has to live inside one recorded picture, and `Opacity`/`ColorFiltered`/
 `ImageFiltered` each push a compositing layer that would split it.
 
+Canvas caption text is document data, so it takes no ambient style and no
+device text scale: `ProjectCanvas._content` wraps the `TextCaption` and
+`BubbleView` branches in `MediaQuery.withNoTextScaling` and an empty
+`DefaultTextStyle`, because the export's `TextPainter`s have neither. Without
+that, a caption under the editor's `Material` inherited the theme's
+`bodyMedium` letter spacing (Material 3's 0.25 px, a large share of an em on a
+big canvas shown small with the layer scaled up) and the phone's font size,
+and wrapped wider in the editor than in the export (#69). The "text captions"
+group of the parity test holds it: a bubble under the app theme, a bubble and a
+Text layer under a text scale of 2. A widget test pumped without a `Material`
+cannot see the theme's spacing - the bare `Directionality` the other parity
+tests use has an empty default style - which is why they stayed green through
+#69. The image placeholder's label is UI text and keeps both.
+
 ### Layer placement
 
 **Adjust is a panel for any layer, not only a photo.** Its top half - Scale,
