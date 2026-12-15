@@ -4,6 +4,7 @@ import 'package:chromis/core/models/frame.dart';
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/core/models/layer_effects.dart';
 import 'package:chromis/core/models/layer_transform.dart';
+import 'package:chromis/core/theme/app_theme.dart';
 import 'package:chromis/features/editor/widgets/project_canvas.dart';
 import 'package:chromis/features/export/project_renderer.dart';
 import 'package:flutter/material.dart';
@@ -55,11 +56,11 @@ void main() {
     );
   }
 
-  Future<ByteData> rasterizeExport(Frame frame) async {
+  Future<ByteData> rasterizeExport(Frame frame, {int canvasSide = side}) async {
     final image = await ProjectRenderer.renderImageSized(
       frame,
-      canvasWidth: side,
-      canvasHeight: side,
+      canvasWidth: canvasSide,
+      canvasHeight: canvasSide,
       outputWidth: side,
     );
     try {
@@ -73,13 +74,27 @@ void main() {
   /// canvas: a blending layer that is not properly isolated blends into it, so
   /// passing one is what turns the blend tests from decorative into load-
   /// bearing. Left null, the canvas sits on transparency like the export does.
+  ///
+  /// [appTheme] puts the canvas where the editor has it: under the app's theme
+  /// and a `Material`, whose default text style is the theme's `bodyMedium`.
+  /// [textScale] stands in for the phone's font size setting. Left at their
+  /// defaults, the canvas sees an empty default text style and no scaling -
+  /// all that the export's `TextPainter`s ever see - so a caption that takes
+  /// either from its surroundings cannot show up without them.
   Future<ByteData> rasterizeCanvas(
     WidgetTester tester,
     Frame frame, {
     Color? backdrop,
+    int canvasSide = side,
+    bool appTheme = false,
+    double textScale = 1,
   }) async {
     final key = GlobalKey();
-    Widget canvas = ProjectCanvas(frame: frame, width: side, height: side);
+    Widget canvas = ProjectCanvas(
+      frame: frame,
+      width: canvasSide,
+      height: canvasSide,
+    );
     if (backdrop != null) {
       canvas = Stack(
         fit: StackFit.expand,
@@ -87,6 +102,26 @@ void main() {
           ColoredBox(color: backdrop),
           canvas,
         ],
+      );
+    }
+    if (appTheme) {
+      // Transparent, so nothing is painted behind the canvas; it still
+      // installs the theme's text style as the default, as the editor's
+      // Scaffold does.
+      canvas = Theme(
+        data: buildAppTheme(Brightness.dark),
+        child: Material(type: MaterialType.transparency, child: canvas),
+      );
+    }
+    if (textScale != 1) {
+      final unscaled = canvas;
+      canvas = Builder(
+        builder: (context) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: unscaled,
+        ),
       );
     }
     await tester.pumpWidget(
@@ -138,6 +173,59 @@ void main() {
         reason: 'canvas and export disagree at ${entry.key} (export $a)',
       );
     }
+  }
+
+  /// The box around every pixel [isInk] picks, and how many it picks.
+  ({Rect box, int count}) inkOf(ByteData data, bool Function(Color) isInk) {
+    var left = side, top = side, right = -1, bottom = -1, count = 0;
+    for (var y = 0; y < side; y++) {
+      for (var x = 0; x < side; x++) {
+        if (!isInk(pixelAt(data, x, y))) continue;
+        count++;
+        if (x < left) left = x;
+        if (x > right) right = x;
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+      }
+    }
+    if (count == 0) return (box: Rect.zero, count: 0);
+    return (
+      box: Rect.fromLTRB(
+        left.toDouble(),
+        top.toDouble(),
+        right + 1.0,
+        bottom + 1.0,
+      ),
+      count: count,
+    );
+  }
+
+  /// Asserts both surfaces put the same ink in the same place: the box around
+  /// it to within a pixel, and about as many pixels. Text that is wider,
+  /// taller or wrapped differently moves an edge of the box by far more.
+  void expectSameInk(
+    ByteData export,
+    ByteData preview,
+    bool Function(Color) isInk,
+  ) {
+    final a = inkOf(export, isInk);
+    final b = inkOf(preview, isInk);
+    expect(a.count, greaterThan(0), reason: 'the probe draws no ink at all');
+    expect(
+      [b.box.left, b.box.top, b.box.right, b.box.bottom],
+      [
+        closeTo(a.box.left, 1),
+        closeTo(a.box.top, 1),
+        closeTo(a.box.right, 1),
+        closeTo(a.box.bottom, 1),
+      ],
+      reason: 'the canvas inks ${b.box}, the export ${a.box}',
+    );
+    expect(
+      b.count,
+      closeTo(a.count, a.count * 0.03),
+      reason: 'the canvas inks ${b.count} pixels, the export ${a.count}',
+    );
   }
 
   testWidgets('a drop shadow lands in the same place in both paths', (
@@ -320,12 +408,13 @@ void main() {
       required String id,
       required double strokeWidth,
       Offset position = const Offset(120, 120),
+      double fontSize = 64,
     }) => TextLayer(
       id: id,
       name: id,
       text: 'AA',
       fontFamily: 'Roboto',
-      fontSize: 64,
+      fontSize: fontSize,
       color: const Color(0xFFFF0000),
       strokeColor: const Color(0xFF00FFFF),
       strokeWidth: strokeWidth,
@@ -398,6 +487,87 @@ void main() {
           'lower caption band': Offset(120, 134),
           'bubble body, clear of text': Offset(70, 120),
         });
+      });
+    });
+
+    // #69. The editor draws its canvas under the app's Material, whose default
+    // text style is the theme's `bodyMedium` (Material 3 gives it 0.25 px of
+    // letter spacing), on a phone whose font size the user may have raised. A
+    // caption `Text` merges both in; the export's TextPainters see neither.
+    // The tests above pump under a bare Directionality - an empty default
+    // style, no scaling - so they could not see it, and stayed green while the
+    // editor drew a wider caption than the export.
+    //
+    // The bubble is the reported case: a large canvas shown small, with the
+    // bubble scaled up to be read. A 2400-unit canvas in the 240 px box lays
+    // the caption out at a 1.4 px font before the layer's 9x scale, so the
+    // theme's 0.25 px is ~0.18 em and every line ~18% wider.
+    const bigCanvas = 2400;
+    const scaledBubble = Frame(
+      id: 'f',
+      layers: [
+        BubbleLayer(
+          id: 'b1',
+          name: 'b1',
+          shape: BubbleShape.caption,
+          text: 'over a few lines of text',
+          fontSize: 14,
+          textColor: Color(0xFFFF0000),
+          transform: LayerTransform(position: Offset(1200, 1200), scale: 9),
+        ),
+      ],
+    );
+    // The caption's red, which the white body, the dark outline and the grey
+    // drop shadow all stay clear of.
+    bool captionInk(Color c) => c.r > 0.6 && c.g < 0.4 && c.b < 0.4;
+
+    testWidgets(
+      'a bubble caption under the app theme is as wide as the export',
+      (tester) async {
+        await tester.runAsync(() async {
+          final export = await rasterizeExport(
+            scaledBubble,
+            canvasSide: bigCanvas,
+          );
+          final preview = await rasterizeCanvas(
+            tester,
+            scaledBubble,
+            canvasSide: bigCanvas,
+            appTheme: true,
+          );
+          expectSameInk(export, preview, captionInk);
+        });
+      },
+    );
+
+    testWidgets('a bubble caption ignores the device text scale', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final export = await rasterizeExport(
+          scaledBubble,
+          canvasSide: bigCanvas,
+        );
+        final preview = await rasterizeCanvas(
+          tester,
+          scaledBubble,
+          canvasSide: bigCanvas,
+          textScale: 2,
+        );
+        expectSameInk(export, preview, captionInk);
+      });
+    });
+
+    testWidgets('a Text layer ignores the device text scale', (tester) async {
+      await tester.runAsync(() async {
+        final frame = Frame(
+          id: 'f',
+          layers: [caption(id: 't2', strokeWidth: 6, fontSize: 32)],
+        );
+        final export = await rasterizeExport(frame);
+        final preview = await rasterizeCanvas(tester, frame, textScale: 2);
+        // Fill and outline; the drop shadow is only a quarter opaque.
+        expectSameInk(export, preview, (c) => c.a > 0.5);
       });
     });
   });

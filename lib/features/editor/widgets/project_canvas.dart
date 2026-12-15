@@ -247,24 +247,40 @@ class ProjectCanvas extends StatelessWidget {
 
   Widget _content(Layer layer, double scale, double dpr) {
     return switch (layer) {
-      TextLayer() => TextCaption(
-        text: layer.text,
-        fontFamily: layer.fontFamily,
-        fontSize: layer.fontSize * scale,
-        color: layer.color,
-        rotation: 0, // rotation handled by the enclosing Transform
-        strokeWidth: layer.strokeWidth,
-        strokeColor: layer.strokeColor,
-        strokeOpacity: layer.strokeOpacity,
-        // Scale the outline/shadow/tracking with the canvas so the preview and
-        // thumbnails match the 512-px export (ProjectRenderer._paintText).
-        scale: scale,
-        decorative: layer.decorative,
+      TextLayer() => _documentText(
+        TextCaption(
+          text: layer.text,
+          fontFamily: layer.fontFamily,
+          fontSize: layer.fontSize * scale,
+          color: layer.color,
+          rotation: 0, // rotation handled by the enclosing Transform
+          strokeWidth: layer.strokeWidth,
+          strokeColor: layer.strokeColor,
+          strokeOpacity: layer.strokeOpacity,
+          // Scale the outline/shadow/tracking with the canvas so the preview
+          // and thumbnails match the 512-px export
+          // (ProjectRenderer._paintText).
+          scale: scale,
+          decorative: layer.decorative,
+        ),
       ),
-      BubbleLayer() => BubbleView(layer: layer, scale: scale),
+      BubbleLayer() => _documentText(BubbleView(layer: layer, scale: scale)),
       ImageLayer() => _imageContent(layer, scale, dpr),
     };
   }
+
+  /// Caption text is document data, not UI: the export draws it with bare
+  /// `TextPainter`s, which see no ambient [DefaultTextStyle] and no device
+  /// text scale. A `Text` merges both in, so under the app's `Material` a
+  /// caption picked up the theme's `bodyMedium` letter spacing (0.25 px, a
+  /// large fraction of an em once the canvas is shown small and the layer
+  /// scaled up) and the phone's font size, and the editor drew wider,
+  /// re-wrapped text that the export never produced (#69). Only the caption
+  /// branches are wrapped: the image placeholder's label is UI text and keeps
+  /// both.
+  static Widget _documentText(Widget child) => MediaQuery.withNoTextScaling(
+    child: DefaultTextStyle(style: const TextStyle(), child: child),
+  );
 
   Widget _imageContent(ImageLayer layer, double scale, double dpr) {
     final file = File(layer.assetPath);
