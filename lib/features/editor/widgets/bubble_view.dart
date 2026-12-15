@@ -12,7 +12,8 @@ const Size kBubbleBaseSize = Size(210, 168);
 /// Tail tip in box-pixel space from the normalized [BubbleLayer.tail].
 /// dx is in body-half-widths from the body center; dy is in lower-band units
 /// from the body's bottom (negative values reach up past the body). The tip is
-/// clamped to the box, not the body, so tails can point sideways or up.
+/// clamped to the box, not the body, so tails can point sideways or up. A tip
+/// that lands strictly inside the body draws no tail at all (#74).
 Offset bubbleTailTip(BubbleLayer layer, Size size) {
   final body = bubbleBodyRect(size);
   final cx = body.center.dx + layer.tail.dx * (body.width / 2);
@@ -229,7 +230,7 @@ class BubblePainter extends CustomPainter {
     }
 
     if (layer.shape == BubbleShape.thought) {
-      _thoughtDots(canvas, body, size, boxUnit, fill, stroke);
+      _thoughtDots(canvas, body, size, fill, stroke);
     }
   }
 
@@ -274,16 +275,15 @@ class BubblePainter extends CustomPainter {
   Offset _tailTip(Size size) => bubbleTailTip(layer, size);
 
   /// The point where the center→[tip] ray leaves the body ellipse, used to
-  /// anchor tails/dots for any direction. [boxUnit] is one base-box unit in
-  /// painter pixels (see [paint]).
-  static Offset _ellipseEdge(Rect body, Offset tip, double boxUnit) {
+  /// anchor tails/dots for any direction. Returns null when [tip] lies
+  /// strictly inside the body ellipse: such a tip draws no tail at all (#74).
+  static Offset? _ellipseEdge(Rect body, Offset tip) {
     final d = tip - body.center;
-    if (d.distance < boxUnit) return body.bottomCenter;
     final rx = body.width / 2;
     final ry = body.height / 2;
-    final k =
-        1 / math.sqrt((d.dx * d.dx) / (rx * rx) + (d.dy * d.dy) / (ry * ry));
-    return body.center + d * k;
+    final k2 = (d.dx * d.dx) / (rx * rx) + (d.dy * d.dy) / (ry * ry);
+    if (k2 < 1) return null;
+    return body.center + d / math.sqrt(k2);
   }
 
   /// A triangular tail from just inside the body edge to [tip], unioned with
@@ -294,7 +294,8 @@ class BubblePainter extends CustomPainter {
     double boxUnit, {
     double halfWidth = 0,
   }) {
-    final edge = _ellipseEdge(body, tip, boxUnit);
+    final edge = _ellipseEdge(body, tip);
+    if (edge == null) return Path();
     final d = tip - edge;
     if (d.distance < 4 * boxUnit) return Path();
     final unit = d / d.distance;
@@ -345,14 +346,15 @@ class BubblePainter extends CustomPainter {
     Canvas canvas,
     Rect body,
     Size size,
-    double boxUnit,
     Paint fill,
     Paint stroke,
   ) {
     final tip = _tailTip(size);
     // The chain starts where the tail leaves the body - following the tail's
-    // direction instead of always hanging from bottom-center (#78).
-    final start = _ellipseEdge(body, tip, boxUnit);
+    // direction instead of always hanging from bottom-center (#78). A tip
+    // inside the body draws no dots at all (#74).
+    final start = _ellipseEdge(body, tip);
+    if (start == null) return;
     for (var i = 0; i < 3; i++) {
       final t = (i + 1) / 4;
       final c = Offset.lerp(start, tip, t)!;
@@ -385,8 +387,10 @@ class BubblePainter extends CustomPainter {
     star.close();
 
     // A jagged lightning-style tail - shout no longer ignores the tail (#78).
+    // A tip inside the body draws no tail at all (#74).
     final tip = _tailTip(size);
-    final edge = _ellipseEdge(body, tip, boxUnit);
+    final edge = _ellipseEdge(body, tip);
+    if (edge == null) return star;
     final d = tip - edge;
     if (d.distance < 10 * boxUnit) return star;
     final unit = d / d.distance;
