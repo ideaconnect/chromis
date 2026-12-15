@@ -73,9 +73,8 @@ void main() {
     'the reported tail': Offset(0.671, 0.842),
     // BubbleLayer's default.
     'the default tail': Offset(-0.28, 0.86),
-    // A tip next to the body's centre, where the tail's anchor on the body
-    // edge has a fallback of its own.
-    'a tip next to the centre': Offset(0.1, -1.0),
+    // A tip inside the body - no tail at either scale (#74).
+    'a tip inside the body': Offset(0.1, -1.0),
   };
   const shapes = [
     BubbleShape.speech,
