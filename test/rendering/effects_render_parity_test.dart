@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:chromis/core/models/frame.dart';
@@ -689,6 +690,69 @@ void main() {
             '$differing shadow pixels differ between the canvas and the '
             'export, the worst by $worst of 255 ($shadow in the export)',
       );
+    });
+  });
+
+  // #73. The painter turns the shadow's drop back by the layer's rotation, so
+  // that the shadow falls down the page as `drawShadow`'s did. That holds only
+  // while both surfaces rotate the painter's picture by exactly the layer's
+  // rotation afterwards: a bubble turned a quarter turn must still cast its
+  // shadow straight down in both.
+  testWidgets('a rotated bubble casts its drop shadow down the page', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      const frame = Frame(
+        id: 'f',
+        layers: [
+          BubbleLayer(
+            id: 'b4',
+            name: 'b4',
+            shape: BubbleShape.caption,
+            fillColor: red,
+            strokeColor: Color(0xFF0000FF),
+            transform: LayerTransform(
+              position: Offset(120, 110),
+              rotation: math.pi / 2,
+            ),
+          ),
+        ],
+      );
+      final export = await rasterizeExport(frame);
+      final preview = await rasterizeCanvas(tester, frame);
+      for (final (surface, data) in [('export', export), ('canvas', preview)]) {
+        // How far the shadow reaches past the red on each side. A shadow that
+        // falls down the page reaches as far left as right, and further down
+        // than up: 17 px left, 16 right, 6 up and 26 down here (Flutter
+        // 3.44). A drop that is not turned back reaches 27 left, 6 right, 16
+        // up and 16 down.
+        final fill = inkOf(data, (c) => c.r > 0.75 && c.g < 0.25 && c.a > 0.75);
+        final shadow = inkOf(
+          data,
+          (c) => c.r == 0 && c.g == 0 && c.b == 0 && c.a > 0,
+        );
+        expect(
+          fill.count,
+          greaterThan(0),
+          reason: 'the $surface paints no fill',
+        );
+        expect(
+          shadow.count,
+          greaterThan(0),
+          reason: 'the $surface paints no shadow',
+        );
+        final left = fill.box.left - shadow.box.left;
+        final right = shadow.box.right - fill.box.right;
+        final up = fill.box.top - shadow.box.top;
+        final down = shadow.box.bottom - fill.box.bottom;
+        expect(
+          [right - left, down - up],
+          [closeTo(0, 2), greaterThan(15)],
+          reason:
+              'the shadow in the $surface reaches $left px left, $right right, '
+              '$up up and $down down of the fill',
+        );
+      }
     });
   });
 }
