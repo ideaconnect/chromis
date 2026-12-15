@@ -156,11 +156,14 @@ shadow by its alpha. That shadow is the outline moved down and blurred with a
 Skia and on Impeller. `canvas.drawShadow` is out: it sizes its shadow from an
 elevation and the device pixel ratio of view 0 and takes nothing from the
 matrix, so its shadow shrank as the layer grew and an export's came out the
-ratio times the editor's (#73). Nothing in the painter may come from the
-device (no view ratio, no `MediaQuery`): `effects_render_parity_test.dart`
-renders the editor at pixel ratio 3 and the export at three times the output
-and compares the shadow, but the test view's ratio is fixed at 3, so a length
-multiplied by it passes there and only a review can see it.
+ratio times the editor's (#73). The drop is turned back by the layer's own
+rotation, which every surface applies after the painter, so the shadow falls
+down the page as `drawShadow`'s did; the parity test's rotated bubble holds
+that. Nothing in the painter may come from the device (no view ratio, no
+`MediaQuery`): `effects_render_parity_test.dart` renders the editor at pixel
+ratio 3 and the export at three times the output and compares the shadow, but
+the test view's ratio is fixed at 3, so a length multiplied by it passes there
+and only a review can see it.
 
 ### Layer placement
 
