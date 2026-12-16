@@ -1,0 +1,42 @@
+<en-US>
+• Comic bubbles look the same while you edit as in the saved picture: text size, line breaks and shadow.
+• Long bubble text is no longer shortened with “…” when it fits.
+• A bubble's tail no longer disappears on large photos. To hide it, drag its dot into the bubble.
+• A bubble's shadow now grows with the bubble.
+• Captions keep their size in the editor, whatever font size your phone uses.
+</en-US>
+<pl-PL>
+• Dymki komiksowe wyglądają podczas edycji tak samo jak na zapisanym obrazie: rozmiar tekstu, podział wierszy i cień.
+• Długi tekst, który mieści się w dymku, nie jest już skracany znakiem „…”.
+• Ogonek dymku nie znika już na dużych zdjęciach. Aby go ukryć, przeciągnij jego kropkę do wnętrza dymku.
+• Cień dymku rośnie teraz razem z dymkiem.
+• Napisy zachowują swój rozmiar w edytorze, niezależnie od wielkości czcionki w telefonie.
+</pl-PL>
+<de-DE>
+• Comic-Sprechblasen sehen beim Bearbeiten genauso aus wie im gespeicherten Bild: Textgröße, Zeilenumbrüche und Schatten.
+• Langer Text, der in die Sprechblase passt, wird nicht mehr mit „…“ gekürzt.
+• Die Spitze verschwindet auf großen Fotos nicht mehr. Zum Ausblenden ziehst du ihren Punkt in die Sprechblase.
+• Der Schatten wächst jetzt mit der Sprechblase.
+• Texte behalten im Editor ihre Größe, egal welche Schriftgröße dein Gerät nutzt.
+</de-DE>
+<es-ES>
+• Los globos de cómic se ven igual al editar que en la imagen guardada: tamaño del texto, saltos de línea y sombra.
+• El texto largo que cabe en el globo ya no se acorta con «…».
+• La cola del globo ya no desaparece en fotos grandes. Para ocultarla, arrastra su punto dentro del globo.
+• La sombra ahora crece con el globo.
+• Los textos mantienen su tamaño en el editor, sea cual sea el tamaño de letra de tu móvil.
+</es-ES>
+<fr-FR>
+• Les bulles BD ont le même aspect dans l'éditeur que dans l'image enregistrée : taille du texte, retours à la ligne et ombre.
+• Un texte long qui tient dans la bulle n'est plus abrégé par « … ».
+• La queue d'une bulle ne disparaît plus sur les grandes photos. Pour la masquer, glissez son point dans la bulle.
+• L'ombre grandit désormais avec la bulle.
+• Les textes gardent leur taille dans l'éditeur, quelle que soit la taille de police du téléphone.
+</fr-FR>
+<cs-CZ>
+• Komiksové bubliny vypadají při úpravách stejně jako na uloženém obrázku: velikost textu, zalomení řádků i stín.
+• Dlouhý text, který se do bubliny vejde, už se nezkracuje třemi tečkami.
+• Ocásek bubliny už na velkých fotkách nemizí. Chceš-li ho skrýt, přetáhni jeho tečku dovnitř bubliny.
+• Stín teď roste spolu s bublinou.
+• Popisky si v editoru drží svou velikost bez ohledu na velikost písma v telefonu.
+</cs-CZ>
