@@ -152,7 +152,9 @@ onto **white**, not black; WebP RIFF/WEBP container; `outputWidth` honoured with
 height from the canvas aspect; half-res is half in both axes AND the composition
 scales with it (not just the frame); a grid export fills its margin with the
 border colour at the chosen width; and PNG vs WebP agree on a semi-transparent
-layer - the straight-vs-premultiplied alpha trap `_rasterize` warns about.
+layer - the straight-vs-premultiplied alpha trap `_rasterize` warns about; and a
+real photo's WebP export is smaller than its PNG and decodes to the same pixels,
+full-bleed and as a 60%-scaled cut-out on a transparent background.
 *Mutation-checked: flattening JPG onto black and dropping the output scale each
 fail exactly one of these.*
 

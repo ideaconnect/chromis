@@ -4,6 +4,7 @@ import 'package:chromis/core/models/frame.dart';
 import 'package:chromis/core/models/grid.dart';
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/core/models/layer_transform.dart';
+import 'package:chromis/core/rendering/canvas_geometry.dart';
 import 'package:chromis/features/export/project_renderer.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -186,6 +187,114 @@ void main() {
       expect(image.width, 160);
       expect(image.height, 160);
     });
+
+    test(
+      'a photo export is smaller as WebP and decodes to the same pixels',
+      () async {
+        // A real photo, not a flat fill: the "smaller" claim and a
+        // pixel-for-pixel decode only mean something against actual photo
+        // detail. landscape.jpg is CC0 (assets/store/samples/README.md).
+        const assetPath = 'assets/store/samples/landscape.jpg';
+        const photoPixels = Size(1600, 1067);
+        const canvasWidth = 150;
+        const canvasHeight = 100;
+        final coverScale = photoCoverScale(
+          photoPixels,
+          canvasWidth.toDouble(),
+          canvasHeight.toDouble(),
+        );
+
+        Frame photoFrame(double scale) => Frame(
+          id: 'f',
+          layers: [
+            ImageLayer(
+              id: 'l0',
+              name: 'photo',
+              assetPath: assetPath,
+              transform: LayerTransform(
+                position: const Offset(canvasWidth / 2, canvasHeight / 2),
+                scale: scale,
+              ),
+            ),
+          ],
+        );
+
+        Future<(img.Image, img.Image, int, int)> exportBoth(
+          double scale,
+        ) async {
+          final frame = photoFrame(scale);
+          final pngBytes = await ProjectRenderer.renderPngSized(
+            frame,
+            canvasWidth: canvasWidth,
+            canvasHeight: canvasHeight,
+            outputWidth: canvasWidth,
+          );
+          final webpBytes = await ProjectRenderer.renderWebpSized(
+            frame,
+            canvasWidth: canvasWidth,
+            canvasHeight: canvasHeight,
+            outputWidth: canvasWidth,
+          );
+          return (
+            decode(pngBytes),
+            decode(webpBytes),
+            pngBytes.length,
+            webpBytes.length,
+          );
+        }
+
+        // a. Full bleed: the canvas has the photo's aspect, covered by
+        // photoCoverScale - 1% past it so a rounding gap cannot leave an
+        // edge pixel uncovered, which is the premise the loop below checks.
+        final (fullPng, fullWebp, fullPngLen, fullWebpLen) = await exportBoth(
+          coverScale * 1.01,
+        );
+        expect(
+          fullWebpLen,
+          lessThan(fullPngLen),
+          reason: 'full-bleed photo: PNG $fullPngLen B, WebP $fullWebpLen B',
+        );
+        for (var y = 0; y < fullPng.height; y++) {
+          for (var x = 0; x < fullPng.width; x++) {
+            final p = at(fullPng, x, y);
+            expect(
+              p.a,
+              255,
+              reason: 'full bleed should leave no transparent pixel ($x,$y)',
+            );
+            final w = at(fullWebp, x, y);
+            expect(w.r, p.r, reason: 'red diverged at ($x,$y)');
+            expect(w.g, p.g, reason: 'green diverged at ($x,$y)');
+            expect(w.b, p.b, reason: 'blue diverged at ($x,$y)');
+            expect(w.a, p.a, reason: 'alpha diverged at ($x,$y)');
+          }
+        }
+
+        // b. Cut-out: the same photo at 60% of the canvas, on a transparent
+        // background - colour only has to agree where a pixel is fully
+        // opaque; a partially-covered edge pixel's colour is not pinned.
+        final (cutPng, cutWebp, cutPngLen, cutWebpLen) = await exportBoth(
+          coverScale * 0.6,
+        );
+        expect(
+          cutWebpLen,
+          lessThan(cutPngLen),
+          reason: 'cut-out photo: PNG $cutPngLen B, WebP $cutWebpLen B',
+        );
+        for (var y = 0; y < cutPng.height; y++) {
+          for (var x = 0; x < cutPng.width; x++) {
+            final p = at(cutPng, x, y);
+            final w = at(cutWebp, x, y);
+            expect(w.a, p.a, reason: 'alpha diverged at ($x,$y)');
+            if (p.a == 255) {
+              expect(w.r, p.r, reason: 'red diverged at ($x,$y)');
+              expect(w.g, p.g, reason: 'green diverged at ($x,$y)');
+              expect(w.b, p.b, reason: 'blue diverged at ($x,$y)');
+            }
+          }
+        }
+      },
+    );
   });
 
   group('output sizing', () {

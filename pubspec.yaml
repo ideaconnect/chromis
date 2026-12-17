@@ -30,7 +30,7 @@ dependencies:
   # bundled U²-Netp (background) and MobileSAM (object) models. Apache-2.0.
   google_mlkit_subject_segmentation: ^0.1.0
   flutter_onnxruntime: ^1.8.2
-  image: ^4.9.1
+  image: ^4.13.1
   # Pinned to 12.x: 13.x needs win32 ^6 which conflicts with file_picker's
   # win32 ^5 (both are Windows-only transitives, irrelevant to this Android app).
   # The ShareParams/SharePlus.instance API used here is unchanged across 12↔13.
