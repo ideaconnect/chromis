@@ -70,6 +70,40 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
 - **`mask_store_test.dart`** - `encodePng`↔`decodeAlpha` round-trip (alpha
   preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced).
   *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
+- **`content_fill_test.dart`** - `contentFillWindow` geometry: a small
+  object keeps native resolution, the window clamps to the photo, an
+  oversized window downscales keeping aspect, working size never exceeds
+  the window. Then `ContentFillEngine.fill`: the object is gone and
+  replaced by the surrounding colour at both mask scales, the untouched
+  photo is byte-identical outside the fill, an empty mask and a
+  whole-photo mask both answer null.
+- **`patch_match_test.dart`** - the content-aware fill core
+  (`contentAwareFill`): known pixels outside the hole never move; the
+  fill matches the local region, not the whole photo; an empty hole is a
+  no-op; an all-hole photo comes back unchanged; the same seed fills the
+  same way twice; the source buffer is never mutated.
+- **`fill_quality_test.dart`** - `recommendFillQuality`'s memory
+  thresholds (Low memory vs Best quality, any one positive low-memory
+  signal wins, no signal defaults to Best); `FillQuality.fromId`
+  round-trip and unknown→null; `runFill` picks the generative tier for
+  Best and falls through to content-aware on a null result, and never
+  starts the generative tier for Low memory; the choice persists through
+  `SettingsStore` and its provider.
+- **`inpaint_available_test.dart`** - why there is no availability gate:
+  a model that cannot open resolves to null instead of throwing, and
+  `kInpaintModelAsset` is the path `model_conversion/convert_migan.py`
+  writes.
+- **`ort_session_options_test.dart`** - `ortSessionOptions()` turns
+  KleidiAI off, both Gelu fusions off (semicolon-, not comma-,
+  separated), and the CPU memory arena off (#66); every
+  `createSession`/`createSessionFromAsset` call in `lib/` is scanned to
+  pass it.
+- **`test/inpaint_letterbox_test.dart`** - the MI-GAN letterbox
+  geometry: `inpaintLetterbox` fits a photo into the 512 square without
+  distortion (square/landscape/portrait and a random set);
+  `inpaintWindow` crops close around the object rather than showing it
+  the whole photo, staying inside the photo's bounds; `inpaintRegionBox`
+  maps a mask at a different resolution into image pixels.
 
 ### 1.4 Bubble geometry - `test/editor/bubble_view_test.dart`
 `kBubbleBaseSize`; `bubbleBodyRect` insets; `bubbleTailTip`↔`bubbleTailFromLocal`
@@ -129,9 +163,15 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
 ### 1.7 Config / registry / entitlement - `test/config/`
 - **`ads_config_test.dart`** - `useTestAds==true` → banner/interstitial/rewarded
   return the Google test ids.
-- **`bundled_licenses_test.dart`** - `registerBundledLicenses(fakeBundle)` yields
-  one `LicenseEntryWithLineBreaks` per entry; 6 fonts + 2 AI-model Apache assets;
-  no GPL/CC-BY-NC (complements the existing about_data license test).
+- **`bundled_licenses_test.dart`** - `registerBundledLicenses(fakeBundle)`
+  yields one `LicenseEntryWithLineBreaks` per entry, covering every
+  bundled font plus the three models (MobileSAM and U²-Netp share one
+  Apache-2.0 notice, MI-GAN carries its own MIT one). The reverse
+  direction too: every model and font `pubspec.yaml` bundles has a
+  registration here, and every asset a registration points at is
+  actually bundled - the gap that let MI-GAN ship a release
+  unregistered. (The "no GPL/CC-BY-NC" check is `test/smoke_test.dart`'s,
+  not this file's.)
 - **`seg_model_test.dart`** - `SegModel.fromId`/`fromEngineId` mappings + unknown
   fallbacks; enum data.
 - **`segmentation_registry_test.dart`** - fake engines: `resolve` prioritizes
@@ -332,6 +372,44 @@ second pass is a genuinely different run - it is what found the overflowing
 sheets, the drawer's lost footer, and three step definitions that only worked
 because nothing had ever been below the fold.
 
+### Standalone device tests (`integration_test/`, not BDD)
+
+Six top-level files beside `integration_test/bdd/`. None of them is a
+Gherkin feature, and `./e2e.ps1` does not run any of them - each runs on
+its own, `flutter test integration_test/<file> -d <deviceId>`, as its own
+file header says.
+
+- **`app_smoke_test.dart`** - boots the real app to Home, creates a blank
+  project and reaches the live editor, and adds a comic bubble through
+  the real format picker and painter - the device-only init (plugins,
+  ONNX, fonts, theme, routing) a widget test cannot reach.
+- **`bdd_suite_test.dart`** - every deterministic BDD feature
+  (onboarding, home, app launch, canvas size, editor, layers, text,
+  bubble, photo adjust, crop, erase, export, go-pro, about) run as
+  `group()`s in one binary, so a device build happens once instead of
+  once per feature.
+- **`content_fill_device_test.dart`** - content-aware fill on a real
+  device: fills a small object at native resolution and a large one on
+  the downscale path, reports where the time goes
+  (decode/fill/encode), and the cut-out panel's Fill/Erase chooser
+  builds and runs regardless of whether MI-GAN is bundled.
+- **`device_fonts_device_test.dart`** - the phone's own fonts: every
+  bundled caption font draws in its own face (not the fallback), the
+  scan finds the device's Latin fonts (Roboto always present,
+  OFL/Apache-licensed, within the size cap), a registered device font
+  changes how text lays out, and an export waits for a font it has not
+  loaded yet.
+- **`inpaint_device_test.dart`** - the MI-GAN tier: the bundled asset is
+  really there, a fill on-device runs and removes the object (catching
+  the corrupted-output failure mode reported against MI-GAN upstream in
+  issues #15/#24), and repeated fills do not keep their working memory
+  now that the ORT CPU arena is off (#66).
+- **`ort_engines_device_test.dart`** - MobileSAM and U²-Net on real
+  hardware with the app's own session options (#64): the SAM
+  encoder+decoder find the tapped object, and U²-Net lifts the subject
+  off the background. First to catch an SME/SME2 crash on a Snapdragon
+  8 Gen 5 / 8 Elite Gen 5 phone.
+
 ---
 
 ## Tier 3 - Manual-only (documented, not automated)
@@ -349,8 +427,13 @@ because nothing had ever been below the fold.
   object is gone and the rest of the photo is untouched; whether the rebuilt
   background *reads* as background is a human call, and it is the thing that
   varies most by subject. `./tool/seed_device_photos.ps1` seeds the spread.
-- **Generative Fill / MI-GAN tier** - no bundled `migan.onnx`, so Fill in always
-  falls through to content-aware fill. The tier itself is untested on-device.
+- **Generative Fill / MI-GAN tier** - the model is bundled.
+  `integration_test/inpaint_device_test.dart` (Tier 2's standalone device
+  tests, above) proves three things on a device: the asset ships, a fill
+  runs and removes the object, and repeated fills do not keep their
+  working memory (the ORT arena is off). Run it after any ORT or model
+  change. Whether its fill looks right on real photographs is the
+  manual part.
 - **MobileSAM object removal on <3 GiB devices** - capability-denied by hardware.
 - **Frames / animation UI** - exists in code but is **UI-unreachable** (no dock
   entry / no `setTool(frames)`); do not write E2E until product exposes it.
