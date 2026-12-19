@@ -74,9 +74,9 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   object keeps native resolution, the window clamps to the photo, an
   oversized window downscales keeping aspect, working size never exceeds
   the window. Then `ContentFillEngine.fill`: the object is gone and
-  replaced by the surrounding colour at both mask scales, the untouched
-  photo is byte-identical outside the fill, an empty mask and a
-  whole-photo mask both answer null.
+  replaced by the surrounding colour at both mask scales, the photo's
+  four corners (outside the fill window) come back byte for byte, an
+  empty mask and a whole-photo mask both answer null.
 - **`patch_match_test.dart`** - the content-aware fill core
   (`contentAwareFill`): known pixels outside the hole never move; the
   fill matches the local region, not the whole photo; an empty hole is a
@@ -100,7 +100,7 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   pass it.
 - **`test/inpaint_letterbox_test.dart`** - the MI-GAN letterbox
   geometry: `inpaintLetterbox` fits a photo into the 512 square without
-  distortion (square/landscape/portrait and a random set);
+  distortion (square/landscape/portrait and a fixed list of sizes);
   `inpaintWindow` crops close around the object rather than showing it
   the whole photo, staying inside the photo's bounds; `inpaintRegionBox`
   maps a mask at a different resolution into image pixels.
@@ -167,8 +167,8 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   yields one `LicenseEntryWithLineBreaks` per entry, covering every
   bundled font plus the three models (MobileSAM and U²-Netp share one
   Apache-2.0 notice, MI-GAN carries its own MIT one). The reverse
-  direction too: every model and font `pubspec.yaml` bundles has a
-  registration here, and every asset a registration points at is
+  direction too: every model and font `pubspec.yaml` bundles has an
+  entry in `bundledLicenses`, and every asset an entry points at is
   actually bundled - the gap that let MI-GAN ship a release
   unregistered. (The "no GPL/CC-BY-NC" check is `test/smoke_test.dart`'s,
   not this file's.)
@@ -372,7 +372,7 @@ second pass is a genuinely different run - it is what found the overflowing
 sheets, the drawer's lost footer, and three step definitions that only worked
 because nothing had ever been below the fold.
 
-### Standalone device tests (`integration_test/`, not BDD)
+### Standalone device tests (`integration_test/`, outside `bdd/`)
 
 Six top-level files beside `integration_test/bdd/`. None of them is a
 Gherkin feature, and `./e2e.ps1` does not run any of them - each runs on
@@ -383,16 +383,20 @@ file header says.
   project and reaches the live editor, and adds a comic bubble through
   the real format picker and painter - the device-only init (plugins,
   ONNX, fonts, theme, routing) a widget test cannot reach.
-- **`bdd_suite_test.dart`** - every deterministic BDD feature
-  (onboarding, home, app launch, canvas size, editor, layers, text,
-  bubble, photo adjust, crop, erase, export, go-pro, about) run as
-  `group()`s in one binary, so a device build happens once instead of
-  once per feature.
+- **`bdd_suite_test.dart`** - the BDD features it imports (onboarding,
+  home, app launch, canvas size, editor, layers, text, bubble, photo
+  adjust, crop, erase, export, go-pro, about) run as `group()`s in one
+  binary, so a device build happens once instead of once per feature.
+  `editor_ai` is left out on purpose (hardware/ML-dependent), and
+  `editor_effects`, `editor_landscape`, `editor_merge`, `photo_grid`
+  and `tablet_layout` are not in it either: only `./e2e.ps1` runs
+  those (#88).
 - **`content_fill_device_test.dart`** - content-aware fill on a real
   device: fills a small object at native resolution and a large one on
   the downscale path, reports where the time goes
   (decode/fill/encode), and the cut-out panel's Fill/Erase chooser
-  builds and runs regardless of whether MI-GAN is bundled.
+  builds on the device with Fill as the default, whether or not MI-GAN
+  is bundled.
 - **`device_fonts_device_test.dart`** - the phone's own fonts: every
   bundled caption font draws in its own face (not the fallback), the
   scan finds the device's Latin fonts (Roboto always present,
@@ -407,8 +411,13 @@ file header says.
 - **`ort_engines_device_test.dart`** - MobileSAM and U²-Net on real
   hardware with the app's own session options (#64): the SAM
   encoder+decoder find the tapped object, and U²-Net lifts the subject
-  off the background. First to catch an SME/SME2 crash on a Snapdragon
-  8 Gen 5 / 8 Elite Gen 5 phone.
+  off the background. Run it on an ARM phone, not only the x86
+  emulator, where ORT takes another path through the fp16 models (1.4.2
+  passed it there while MobileSAM would not create a session on a
+  Xiaomi 15 Ultra). It is also the first thing to run on a Snapdragon
+  8 Gen 5 / 8 Elite Gen 5 phone (SME without SME2, the hardware #64
+  crashed on), where a failure kills the process instead of failing a
+  test.
 
 ---
 
