@@ -77,6 +77,19 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
 - **`mlkit_segmentation_engine_test.dart`** - `MlKitSegmentationEngine.
   maskFromConfidence`: confidences map linearly to 8-bit alpha, out-of-range
   values clamp to 0/255, and width/height/row-major order are kept.
+- **`mobile_sam_engine_test.dart`** - `MobileSamEngine` with a faked
+  `OrtGraph`: the encoder gets the photo at longest side 1024 as HWC RGB
+  0..255 (8- and 16-bit sources); the decoder gets the taps scaled per
+  axis with their labels and the -1 pad point, and a 256x256
+  `orig_im_size`; the low-res logits map back to a source-size mask from
+  the valid region only (portrait and landscape); one encoder pass is
+  shared by `precompute` and `segmentAt` and disposed even when it
+  throws; a failed pass or decoder create is retried, and one decoder
+  serves every tap; embeddings are cached (two in memory, eight on disk
+  with the newest and the just-saved kept, a wrong-length entry
+  recomputed, a changed photo encoded again, a second engine reads the
+  same sizes back); no taps answer null, an undecodable photo fails
+  before the encoder is created, and `isAvailable` needs both models.
 - **`mask_store_test.dart`** - `encodePng`↔`decodeAlpha` round-trip (alpha
   preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced).
   *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
