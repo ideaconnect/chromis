@@ -216,8 +216,10 @@ void main() {
     tester,
   ) async {
     // The chooser used to be built only when an optional MI-GAN asset was
-    // bundled. On device is where "is the asset there?" is a real question, so
-    // this is the run that proves the answer no longer matters.
+    // bundled; every build bundles it now. What a device has that a pump does
+    // not is the real settings.json and the phone's own memory answer, which
+    // test/editor/object_fill_mode_test.dart overrides - so the last check
+    // takes whichever Fill explainer they lead to.
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/content_fill_probe.png');
     await tester.runAsync(
@@ -267,10 +269,21 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('Fill in'), findsOneWidget);
+    // One explainer per Fill quality: the quality chosen earlier and kept in
+    // settings.json, or before any choice what this phone's memory suggests.
+    // Either says Fill is the default; which text goes with which quality is
+    // the host test's to pin. Each is matched whole, as find.text does.
+    const bestExplainer =
+        'Fill rebuilds the background in the most detail. It needs more '
+        'memory and takes longer.';
+    const lowMemoryExplainer =
+        'Fill rebuilds the background from the rest of the photo with far '
+        'less memory. Large objects come out simpler.';
+    const explainers = [bestExplainer, lowMemoryExplainer];
     expect(
-      find.text('Fill rebuilds the background from the rest of the photo.'),
-      findsOneWidget,
-      reason: 'Fill is the default and it says so, with no model bundled',
+      explainers.where((text) => tester.any(find.text(text))),
+      hasLength(1),
+      reason: 'Fill is the default and it says so, whichever quality shows',
     );
   });
 }

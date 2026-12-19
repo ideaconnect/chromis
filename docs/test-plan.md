@@ -415,8 +415,8 @@ file header says.
   device: fills a small object at native resolution and a large one on
   the downscale path, reports where the time goes
   (decode/fill/encode), and the cut-out panel's Fill/Erase chooser
-  builds on the device with Fill as the default, whether or not MI-GAN
-  is bundled.
+  builds on the device with Fill as the default, showing the Best
+  quality or the Low memory explainer, whichever this phone picks.
 - **`device_fonts_device_test.dart`** - the phone's own fonts: every
   bundled caption font draws in its own face (not the fallback), the
   scan finds the device's Latin fonts (Roboto always present,
