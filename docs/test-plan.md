@@ -406,14 +406,11 @@ file header says.
   project and reaches the live editor, and adds a comic bubble through
   the real format picker and painter - the device-only init (plugins,
   ONNX, fonts, theme, routing) a widget test cannot reach.
-- **`bdd_suite_test.dart`** - the BDD features it imports (onboarding,
-  home, app launch, canvas size, editor, layers, text, bubble, photo
-  adjust, crop, erase, export, go-pro, about) run as `group()`s in one
-  binary, so a device build happens once instead of once per feature.
-  `editor_ai` is left out on purpose (hardware/ML-dependent), and
-  `editor_effects`, `editor_landscape`, `editor_merge`, `photo_grid`
-  and `tablet_layout` are not in it either: only `./e2e.ps1` runs
-  those (#88).
+- **`bdd_suite_test.dart`** - every BDD feature in `integration_test/bdd/`
+  except `editor_ai` (hardware/ML-dependent, run on its own) runs as a
+  `group()` in one binary, so a device build happens once instead of once
+  per feature. `test/bdd_suite_coverage_test.dart` fails in CI when a
+  feature is added to the folder but not to the suite.
 - **`content_fill_device_test.dart`** - content-aware fill on a real
   device: fills a small object at native resolution and a large one on
   the downscale path, reports where the time goes
