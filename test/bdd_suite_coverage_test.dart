@@ -27,7 +27,8 @@ void main() {
     );
 
     // Hardware/ML-dependent: left out of the aggregated binary on purpose,
-    // run on its own instead (integration_test/bdd_suite_test.dart:7-8).
+    // run on its own instead (see the header of
+    // integration_test/bdd_suite_test.dart).
     const leftOutOnPurpose = {'editor_ai_test.dart'};
     for (final name in leftOutOnPurpose) {
       expect(
@@ -39,9 +40,11 @@ void main() {
       );
     }
 
+    // Comments stripped first, so a commented-out import or call (the usual
+    // way to switch a device test off) does not count as wired in.
     final suite = File(
       'integration_test/bdd_suite_test.dart',
-    ).readAsStringSync();
+    ).readAsStringSync().replaceAll(RegExp(r'//[^\n]*|/\*[\s\S]*?\*/'), '');
     final imports = <String, String>{};
     for (final m in RegExp(
       r"import 'bdd/([A-Za-z0-9_]+\.dart)' as ([A-Za-z0-9_]+);",
