@@ -64,8 +64,8 @@ const _maxHoleFraction = 0.9;
 typedef FillWindow = ({int x, int y, int w, int h, int workW, int workH});
 
 /// Window around the object's bounding box ([bx],[by],[bw],[bh]) inside a
-/// [imageW]×[imageH] photo. Pure geometry - covered by
-/// test/segmentation/content_fill_window_test.dart.
+/// [imageW]×[imageH] photo. Pure geometry - covered by the `contentFillWindow`
+/// group in test/segmentation/content_fill_test.dart.
 FillWindow contentFillWindow(
   int imageW,
   int imageH,
