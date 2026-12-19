@@ -233,6 +233,28 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
+    /// What settings.json holds once [expected] has landed there, or what it
+    /// holds after about five seconds of real time. Neither write can be
+    /// awaited from here, and each of its dart:io requests is continued only
+    /// after a `runAsync` window, so wait for the value, not for a fixed
+    /// number of windows.
+    Future<String?> savedFillQuality(
+      WidgetTester tester,
+      SettingsStore store,
+      FillQuality expected,
+    ) async {
+      String? id;
+      for (var i = 0; i < 250; i++) {
+        id = await tester.runAsync<String?>(store.fillQualityId);
+        if (id == expected.id) break;
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      return id;
+    }
+
     Future<void> openRemoveObject(WidgetTester tester) async {
       await tester.tap(find.text('Remove object'));
       await settle(tester);
@@ -288,7 +310,7 @@ void main() {
       await tapRow(tester, 'Low memory');
       expect(find.text(lowMemoryExplainer), findsOneWidget);
       expect(
-        await tester.runAsync(store.fillQualityId),
+        await savedFillQuality(tester, store, FillQuality.lowMemory),
         FillQuality.lowMemory.id,
       );
     });
@@ -332,7 +354,10 @@ void main() {
       await tapPhoto(tester);
       await tester.tap(find.byKey(const ValueKey('fill-quality-continue')));
       await settle(tester);
-      expect(await tester.runAsync(store.fillQualityId), FillQuality.best.id);
+      expect(
+        await savedFillQuality(tester, store, FillQuality.best),
+        FillQuality.best.id,
+      );
 
       await tapPhoto(tester);
       expect(
