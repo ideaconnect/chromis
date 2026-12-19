@@ -67,6 +67,16 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
 - **`mask_tensor_test.dart`** - `packTensor` NCHW `((px/255)-mean)/std` planar +
   length assert; `unpackMask` low-range guard branch (flat→uniform by mean) vs
   min-max normalize + bilinear upscale + quantize; `ModelConfig` defaults.
+- **`bundled_segmentation_engine_test.dart`** - `BundledSegmentationEngine.
+  segment` with a faked `Segmenter`: decode, squash-resize to the model's
+  input size, and normalized NCHW RGB bytes (8- and 16-bit sources, channel
+  order); the model output maps back to a mask at the source resolution;
+  every failure (decode, inference, model load, missing file) surfaces as a
+  `SegmentationException` tagged `bundled`; the segmenter is created once
+  across calls; `isAvailable` reflects whether the bundled asset loads.
+- **`mlkit_segmentation_engine_test.dart`** - `MlKitSegmentationEngine.
+  maskFromConfidence`: confidences map linearly to 8-bit alpha, out-of-range
+  values clamp to 0/255, and width/height/row-major order are kept.
 - **`mask_store_test.dart`** - `encodePng`↔`decodeAlpha` round-trip (alpha
   preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced).
   *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
