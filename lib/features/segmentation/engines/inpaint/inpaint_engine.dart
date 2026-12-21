@@ -8,6 +8,7 @@ import 'package:image/image.dart' as img;
 
 import '../../alpha_mask.dart';
 import '../object/ort_graph.dart';
+import 'fill_source.dart';
 
 /// Bundled MI-GAN model. Converted by `model_conversion/convert_migan.py`; see
 /// docs/inpaint-setup.md. Absent → "Fill in" still works, falling through to
@@ -199,7 +200,7 @@ InpaintWindow inpaintWindow(
   Uint8List weight,
 })
 _preprocess(Uint8List imageBytes, AlphaMask region) {
-  final src = img.decodeImage(imageBytes)!;
+  final src = decodeFillSource(imageBytes)!;
   final w = src.width, h = src.height;
   final bbox = inpaintRegionBox(region, w, h);
   final window = bbox == null
@@ -372,7 +373,7 @@ Uint8List _postprocess(
     height: window.h,
     interpolation: img.Interpolation.cubic,
   );
-  final src = img.decodeImage(imageBytes)!;
+  final src = decodeFillSource(imageBytes)!;
   final base = src.getBytes(order: img.ChannelOrder.rgba);
   final fill = filledWindow.getBytes(order: img.ChannelOrder.rgba);
   // Only the window can contain marked pixels - it was built around their

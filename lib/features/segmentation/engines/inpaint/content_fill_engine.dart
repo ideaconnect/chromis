@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image/image.dart' as img;
 
 import '../../alpha_mask.dart';
+import 'fill_source.dart';
 import 'patch_match.dart';
 
 /// Content-aware fill: replaces a removed object with texture rebuilt from the
@@ -99,7 +100,7 @@ FillWindow contentFillWindow(
 }
 
 Uint8List? _fill(Uint8List imageBytes, AlphaMask region) {
-  final src = img.decodeImage(imageBytes);
+  final src = decodeFillSource(imageBytes);
   if (src == null) return null;
   final imageW = src.width;
   final imageH = src.height;
@@ -162,7 +163,7 @@ Uint8List? _fill(Uint8List imageBytes, AlphaMask region) {
 
   // Composite back over the FULL-resolution original: only the window is
   // touched, and only where the weight says so, so the rest stays untouched
-  // bit-for-bit.
+  // at the source's 8-bit values.
   for (var y = 0; y < win.h; y++) {
     final wy = (y + 0.5) * workH / win.h - 0.5;
     for (var x = 0; x < win.w; x++) {
