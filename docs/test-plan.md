@@ -99,7 +99,11 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   the window. Then `ContentFillEngine.fill`: the object is gone and
   replaced by the surrounding colour at both mask scales, the photo's
   four corners (outside the fill window) come back byte for byte, an
-  empty mask and a whole-photo mask both answer null.
+  empty mask and a whole-photo mask both answer null. A 16-bit RGB PNG, a
+  16-bit RGBA PNG, a 1-bit grayscale PNG and a palette PNG with a `tRNS`
+  chunk (#96) each decode to exactly the same fill as their 8-bit RGBA
+  twin: untouched outside the window, byte for byte, and alpha kept
+  everywhere.
 - **`patch_match_test.dart`** - the content-aware fill core
   (`contentAwareFill`): known pixels outside the hole never move; the
   fill matches the local region, not the whole photo; an empty hole is a
@@ -116,6 +120,13 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   a model that cannot open resolves to null instead of throwing, and
   `kInpaintModelAsset` is the path `model_conversion/convert_migan.py`
   writes.
+- **`inpaint_engine_test.dart`** - `InpaintEngine` (MI-GAN) with a faked
+  `OrtGraph`, as `mobile_sam_engine_test.dart` does for MobileSamEngine:
+  the same 16-bit RGB/RGBA, 1-bit grayscale and tRNS-palette sources as
+  `content_fill_test.dart` (#96), each pinned against its 8-bit RGBA
+  twin - the recorded model input feed matches element for element, and
+  the composite (unchanged outside the window, alpha kept, the fake's
+  fill inside the region) matches the twin's result.
 - **`ort_session_options_test.dart`** - `ortSessionOptions()` turns
   KleidiAI off, both Gelu fusions off (semicolon-, not comma-,
   separated), and the CPU memory arena off (#66); every
