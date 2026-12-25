@@ -29,6 +29,10 @@ abstract final class Routes {
 /// drill-down so the Android back button pops correctly. Created per app
 /// instance so navigation state never leaks between tests. [initialLocation]
 /// is `/onboarding` on first run, `/` thereafter.
+///
+/// All projects lies under Home, so that `goNamed` from the side menu leaves
+/// exactly Home and All projects on the stack: an editor that hosted the menu
+/// is gone, and one Back is Home.
 GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
   initialLocation: initialLocation,
   routes: [
@@ -36,11 +40,13 @@ GoRouter createAppRouter({String initialLocation = '/'}) => GoRouter(
       path: '/',
       name: Routes.home,
       builder: (context, state) => const HomeScreen(),
-    ),
-    GoRoute(
-      path: '/projects',
-      name: Routes.allProjects,
-      builder: (context, state) => const AllProjectsScreen(),
+      routes: [
+        GoRoute(
+          path: 'projects',
+          name: Routes.allProjects,
+          builder: (context, state) => const AllProjectsScreen(),
+        ),
+      ],
     ),
     GoRoute(
       path: '/onboarding',

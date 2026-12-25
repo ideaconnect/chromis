@@ -175,10 +175,10 @@ void main() {
   testWidgets('the last edit of the project left behind is still saved', (
     tester,
   ) async {
-    // The first save fails, so the edit is still pending when the new project
-    // is loaded. Without that the debounce fires while the sheet is open and
-    // there is nothing left to lose.
-    final repo = _RecordingRepo([_project('a', 'Alpha')])..failures = 1;
+    // Two saves fail, the debounce's and the one that opening the menu starts,
+    // so the edit is still pending when the new project is loaded. Without that
+    // the menu writes it and there is nothing left to lose.
+    final repo = _RecordingRepo([_project('a', 'Alpha')])..failures = 2;
     final container = await pumpApp(tester, repo);
     await openFromHome(tester, 'Alpha');
     container
@@ -189,6 +189,7 @@ void main() {
     expect(repo.saved, isEmpty);
 
     await newProjectFromMenu(tester);
+    expect(tester.takeException(), isA<FileSystemException>());
     expect(openDocument(container).id, isNewProject);
     await tester.pump(pastSaveRetry);
 
@@ -289,6 +290,10 @@ class _RecordingRepo implements ProjectRepository {
     }
     saved.add(project);
   }
+
+  @override
+  Future<Project?> load(String id) async =>
+      projects.where((p) => p.id == id).firstOrNull;
 
   @override
   Future<List<Project>> list() async => projects;

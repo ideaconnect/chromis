@@ -28,10 +28,40 @@ class ProjectRepository {
 
   File _file(Directory dir, String id) => File('${dir.path}/$id.json');
 
+  /// The last write queued for each project id, while it has not settled.
+  final Map<String, Future<void>> _writes = {};
+
   /// Atomically replaces `<id>.json` (see [writeFileAtomically]). The editor
   /// autosaves on a debounce, so a mid-write kill must never leave a truncated
   /// manifest where the last good one was.
-  Future<void> save(Project project) async {
+  ///
+  /// Writes of one project run one after the other, in the order of the calls:
+  /// they share one `<id>.json.tmp`, and a second writer renaming a half-written
+  /// temp over the target is exactly the corruption the atomic write exists to
+  /// prevent. A write that fails reports to its own caller, and the one queued
+  /// behind it runs all the same.
+  Future<void> save(Project project) {
+    final before = _writes[project.id] ?? Future<void>.value();
+    final write = before.then(
+      (_) => _write(project),
+      onError: (_) => _write(project),
+    );
+    _writes[project.id] = write;
+    return write.whenComplete(() {
+      if (identical(_writes[project.id], write)) _writes.remove(project.id);
+    });
+  }
+
+  /// Settles when the writes queued for [id] so far have, failed or not.
+  Future<void> _queuedWrites(String id) async {
+    try {
+      await _writes[id];
+    } catch (_) {
+      // Reported to the caller of that save().
+    }
+  }
+
+  Future<void> _write(Project project) async {
     final dir = await _dir();
     await writeFileAtomically(
       _file(dir, project.id),
@@ -113,7 +143,11 @@ class ProjectRepository {
     }
   }
 
+  /// The saved project [id], or null when there is none. Throws when its
+  /// manifest does not parse. A write in flight is waited for, so this is what
+  /// the last [save] before the call wrote.
   Future<Project?> load(String id) async {
+    await _queuedWrites(id);
     final dir = await _dir();
     final file = _file(dir, id);
     if (!file.existsSync()) return null;
@@ -225,7 +259,10 @@ class ProjectRepository {
     }
   }
 
+  /// Deletes project [id] and the assets only it used. A write in flight is
+  /// waited for: its rename would put the manifest back.
   Future<void> delete(String id) async {
+    await _queuedWrites(id);
     final dir = await _dir();
     final file = _file(dir, id);
     if (file.existsSync()) await file.delete();

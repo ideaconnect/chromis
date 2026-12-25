@@ -183,10 +183,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   );
 
   Timer? _saveTimer;
+
+  /// The newest snapshot that is not on disk yet. Kept until its write lands.
   Project? _pendingSave;
 
-  /// A write is in flight - a second one would race it onto the same temp file.
-  bool _saving = false;
+  /// The snapshot of the last write started, while that write is in flight.
+  Project? _writing;
+
+  /// The last write started, settled or not. It never fails.
+  Future<void> _lastWrite = Future<void>.value();
 
   /// Something reached disk, so Home's Recent list needs one refresh on exit.
   bool _homeDirty = false;
@@ -240,27 +245,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     });
   }
 
-  /// Writes the pending snapshot, keeping it until the write actually lands.
+  /// Starts the write of the pending snapshot, unless it is running already,
+  /// and returns the last write started.
+  ///
+  /// Besides the debounce, every way out of the editor calls this at its start:
+  /// a pop, and the menu opening. dispose() alone is too late, because it runs
+  /// after the transition and the project can be opened again before that. The
+  /// write is then in [ProjectRepository]'s queue, where opening waits for it.
+  ///
+  /// A snapshot may be flushed while an older one is being written: that queue
+  /// keeps the two apart. But a write that lands does not flush the next one.
+  /// During a drag there always is a next one, and it would write back to back.
+  Future<void> _flushSave() {
+    final project = _pendingSave;
+    final repo = _repo;
+    if (project != null && repo != null && !identical(project, _writing)) {
+      _writing = project;
+      _lastWrite = _write(repo, project);
+    }
+    return _lastWrite;
+  }
+
+  /// Writes [project], which stays the pending snapshot until it has landed.
   ///
   /// This used to be a sync `void` that cleared `_pendingSave` and then dropped
   /// the `save()` future on the floor. `ProjectRepository.save` rethrows, and
   /// there is no zone guard or crash reporter in the app, so a full disk lost
   /// the snapshot AND said nothing - no toast, no retry, no diagnostics.
-  ///
-  /// [_saving] matters as much as the error handling: two overlapping writers
-  /// share one `<id>.json.tmp`, and a second writer renaming a half-written
-  /// temp over the target is exactly the corruption the atomic write exists to
-  /// prevent.
-  Future<void> _flushSave() async {
-    final project = _pendingSave;
-    final repo = _repo;
-    if (project == null || repo == null || _saving) return;
-    _saving = true;
+  Future<void> _write(ProjectRepository repo, Project project) async {
+    var landed = false;
     try {
       await repo.save(project.copyWith(updatedAt: DateTime.now()));
-      // Only now is it safe to forget - and only if no newer edit arrived
-      // while the write was in flight.
-      if (identical(_pendingSave, project)) _pendingSave = null;
+      landed = true;
       _homeDirty = true;
     } catch (error, stack) {
       // The snapshot stays pending, so the next tick retries it; a newer edit
@@ -282,9 +298,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _saveErrorToasted = true;
         _toast(_l10n.saveRetrying, ok: false);
       }
-    } finally {
-      _saving = false;
     }
+    if (!identical(_writing, project)) return; // a newer write has started
+    _writing = null;
+    // Only now is it safe to forget - and only if no newer edit arrived while
+    // the write was in flight.
+    if (landed && identical(_pendingSave, project)) _pendingSave = null;
   }
 
   @override
@@ -308,8 +327,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _playTimer?.cancel();
     // Last chance to persist. dispose() cannot await, so this is deliberately
     // fire-and-forget - but its failure is reported rather than swallowed, and
-    // Home is refreshed only after it settles so a brand-new project (whose
-    // first save may only happen here) appears in Recent.
+    // Home is refreshed only after it settles, a write that was running already
+    // included, so a brand-new project (whose first save may only have started
+    // on the way out) appears in Recent.
     unawaited(
       _flushSave().whenComplete(() {
         // Once per editor session rather than once per debounce tick: every
@@ -448,61 +468,71 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // pending). Runs off the frame; the file delete never blocks the gesture.
       unawaited(_maskGc.collect(_controller.isMaskReferenced));
     });
-    return Scaffold(
-      drawer: const AppDrawer(inEditor: true),
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final topBar = _TopBar(
-              title: editor.project.name,
-              layerCount: editor.layers.length,
-              canUndo: _controller.canUndo,
-              canRedo: _controller.canRedo,
-              onExport: () => context.pushNamed(Routes.export),
-              onUndo: _controller.undo,
-              onRedo: _controller.redo,
-              onRename: _renameProject,
-              onCanvasSize: _showCanvasSize,
-            );
-            // Landscape turns the layout on its side: the dock becomes a rail
-            // down the left edge, the tool panel a column beside it that folds
-            // away on demand, and everything left over goes to the canvas -
-            // which is the whole point of turning the phone.
-            if (constraints.maxWidth > constraints.maxHeight) {
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) unawaited(_flushSave());
+      },
+      child: Scaffold(
+        // The PopScope does not hear of every way out through the menu: All
+        // projects takes this route's place, which completes it without a pop.
+        onDrawerChanged: (isOpened) {
+          if (isOpened) unawaited(_flushSave());
+        },
+        drawer: const AppDrawer(inEditor: true),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final topBar = _TopBar(
+                title: editor.project.name,
+                layerCount: editor.layers.length,
+                canUndo: _controller.canUndo,
+                canRedo: _controller.canRedo,
+                onExport: () => context.pushNamed(Routes.export),
+                onUndo: _controller.undo,
+                onRedo: _controller.redo,
+                onRename: _renameProject,
+                onCanvasSize: _showCanvasSize,
+              );
+              // Landscape turns the layout on its side: the dock becomes a rail
+              // down the left edge, the tool panel a column beside it that folds
+              // away on demand, and everything left over goes to the canvas -
+              // which is the whole point of turning the phone.
+              if (constraints.maxWidth > constraints.maxHeight) {
+                return Column(
+                  children: [
+                    topBar,
+                    Expanded(child: _landscapeBody(editor, constraints)),
+                  ],
+                );
+              }
               return Column(
                 children: [
                   topBar,
-                  Expanded(child: _landscapeBody(editor, constraints)),
+                  // The panel's cap is half of what is LEFT, not half of the
+                  // screen. Taken from the whole viewport it ignored the top bar
+                  // and the dock, so when those grew - a large text scale, a
+                  // longer language - the three of them together no longer fit
+                  // and the body overflowed. Measuring here instead means the
+                  // column cannot overflow whatever the chrome does, without
+                  // anything having to assume how tall the chrome is.
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, body) {
+                        final panelMax = math.min(300.0, body.maxHeight * 0.5);
+                        return Column(
+                          children: [
+                            Expanded(child: _canvas(editor)),
+                            _panel(editor, panelMax),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  _toolBar(editor),
                 ],
               );
-            }
-            return Column(
-              children: [
-                topBar,
-                // The panel's cap is half of what is LEFT, not half of the
-                // screen. Taken from the whole viewport it ignored the top bar
-                // and the dock, so when those grew - a large text scale, a
-                // longer language - the three of them together no longer fit
-                // and the body overflowed. Measuring here instead means the
-                // column cannot overflow whatever the chrome does, without
-                // anything having to assume how tall the chrome is.
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, body) {
-                      final panelMax = math.min(300.0, body.maxHeight * 0.5);
-                      return Column(
-                        children: [
-                          Expanded(child: _canvas(editor)),
-                          _panel(editor, panelMax),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-                _toolBar(editor),
-              ],
-            );
-          },
+            },
+          ),
         ),
       ),
     );
