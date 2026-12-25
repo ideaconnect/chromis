@@ -403,6 +403,24 @@ void main() {
       expect(_texts(onDisk('a')), ['one', 'two', 'three', 'four']);
     });
 
+    testWidgets('does not forget an edit made while it ran', (tester) async {
+      final container = await pumpSession(tester);
+
+      final hold = repo.saveHold = Completer<void>();
+      controllerOf(container).addTextLayer(text: 'three');
+      await tester.pump(pastSaveDelay);
+      controllerOf(container).addTextLayer(text: 'four');
+      expect(_texts(onDisk('a')), ['one', 'two'], reason: 'held');
+      hold.complete();
+      await io(tester);
+      expect(_texts(onDisk('a')), ['one', 'two', 'three']);
+
+      await tester.pump(pastSaveDelay);
+      await io(tester);
+      expect(_texts(onDisk('a')), ['one', 'two', 'three', 'four']);
+      await closeApp(tester);
+    });
+
     testWidgets('is not followed by another before the edits pause', (
       tester,
     ) async {
