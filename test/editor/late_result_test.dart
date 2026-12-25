@@ -385,6 +385,7 @@ void main() {
       ask: (e) => removeObject(e, fill: false),
       busy: en.findingObject,
       says: [en.objectRemoved],
+      failures: {broken: en.objectRemoveFailed},
     );
 
     row(
