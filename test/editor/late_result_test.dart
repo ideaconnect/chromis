@@ -182,6 +182,12 @@ void main() {
 
   Future<void> addFromGallery(_Editor e) => e.tap(find.text(en.addLayer));
 
+  /// A tap on the left cell of an empty two-photo grid.
+  Future<void> tapCell(_Editor e) async {
+    await e.tester.tapAt(e.onCanvas(const Offset(270, 540)));
+    await e.tester.pump();
+  }
+
   Future<void> paste(_Editor e) async {
     await e.tap(find.widgetWithText(PillChip, en.add));
     await e.tap(find.text(en.pasteImage));
@@ -330,12 +336,28 @@ void main() {
     );
 
     row(
+      'a cut-out from the panel, while its mask is saved',
+      at: _Step.maskSave,
+      ask: cutOutFromPanel,
+      busy: en.removingBackground,
+      says: [en.backgroundRemovedWith(engineName)],
+    );
+
+    row(
       'a cut-out from the sheet, dismissed meanwhile',
       at: _Step.cutOut,
       from: cutOutAlpha,
       ask: cutOutFromSheet,
       says: [en.backgroundRemovedWith(engineName)],
       failures: {noEngine: en.bgRemovalUnavailable},
+    );
+
+    row(
+      'a cut-out from the sheet, while its mask is saved',
+      at: _Step.maskSave,
+      from: cutOutAlpha,
+      ask: cutOutFromSheet,
+      says: [en.backgroundRemovedWith(engineName)],
     );
 
     row(
@@ -357,6 +379,15 @@ void main() {
     );
 
     row(
+      'Remove object, erasing what the object engine finds, while its mask is '
+      'saved',
+      at: _Step.maskSave,
+      ask: (e) => removeObject(e, fill: false),
+      busy: en.findingObject,
+      says: [en.objectRemoved],
+    );
+
+    row(
       'Remove object, filling',
       at: _Step.fill,
       from: cutOutAlpha,
@@ -364,6 +395,27 @@ void main() {
       busy: en.fillingBackground,
       says: [en.objectFilled],
       failures: {broken: en.fillUnavailable},
+    );
+
+    row(
+      'Remove object, filling, while the filled photo is stored',
+      at: _Step.storeBytes,
+      from: cutOutAlpha,
+      ask: (e) => removeObject(e, fill: true),
+      busy: en.fillingBackground,
+      says: [en.objectFilled],
+    );
+
+    row(
+      'Remove object, erasing because the fill failed, while its mask is saved',
+      at: _Step.maskSave,
+      from: cutOutAlpha,
+      ask: (e) {
+        e.gate.broken = _Step.fill;
+        return removeObject(e, fill: true);
+      },
+      busy: en.fillingBackground,
+      says: [en.fillUnavailable],
     );
 
     row(
@@ -414,18 +466,24 @@ void main() {
       failures: {broken: en.pasteFailed},
     );
 
+    final grid = GridSpec(root: gridTemplatesFor(2).first.root);
+    row(
+      'a photo for the tapped grid cell',
+      at: _Step.pick,
+      from: (_) => project('alpha', const [], grid: grid),
+      to: () => project('beta', const [], grid: grid),
+      ask: tapCell,
+      failures: {broken: en.importPhotoFailed},
+    );
+
     // The picker has answered and only the photo's size is still being read:
     // that is real file I/O, which cannot end before the test's next round.
-    final grid = GridSpec(root: gridTemplatesFor(2).first.root);
     row(
       'a photo for the tapped grid cell, while its size is read',
       at: _Step.pick,
       from: (_) => project('alpha', const [], grid: grid),
       to: () => project('beta', const [], grid: grid),
-      ask: (e) async {
-        await e.tester.tapAt(e.onCanvas(const Offset(270, 540)));
-        await e.tester.pump();
-      },
+      ask: tapCell,
       loadLast: true,
     );
 
@@ -565,7 +623,11 @@ class _Gate {
   final Completer<void> open = Completer();
   bool reached = false;
 
+  /// A step that fails at once, on the way to [at].
+  _Step? broken;
+
   Future<void> pass(_Step step) async {
+    if (step == broken) throw const FileSystemException('broken');
     if (step != at) return;
     reached = true;
     await open.future;
