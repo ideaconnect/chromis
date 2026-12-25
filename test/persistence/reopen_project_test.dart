@@ -149,6 +149,22 @@ void main() {
     await tester.pump();
   }
 
+  /// All projects is on screen, with nothing but Home under it.
+  Future<void> expectListRightOverHome(WidgetTester tester) async {
+    expect(find.byType(AllProjectsScreen), findsOneWidget);
+    expect(
+      editors,
+      findsNothing,
+      reason:
+          'it would save the project that All projects opens, renames or '
+          'deletes',
+    );
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(find.byType(AllProjectsScreen, skipOffstage: false), findsNothing);
+  }
+
   EditorController controllerOf(ProviderContainer container) =>
       container.read(editorControllerProvider.notifier);
 
@@ -209,26 +225,26 @@ void main() {
           await tapMenuEntry(tester, 'All projects');
           await settle(tester);
         }
-        expect(find.byType(AllProjectsScreen), findsOneWidget);
-        expect(
-          editors,
-          findsNothing,
-          reason:
-              'it would save the project that All projects opens, renames '
-              'or deletes',
-        );
-
-        await tester.binding.handlePopRoute();
-        await settle(tester);
-        expect(find.byType(HomeScreen), findsOneWidget);
-        expect(
-          find.byType(AllProjectsScreen, skipOffstage: false),
-          findsNothing,
-        );
+        await expectListRightOverHome(tester);
         expect(tester.takeException(), isNull);
         expect(_texts(onDisk('a')), ['one', 'two']);
       });
     }
+
+    testWidgets('no editor stays behind, and one Back is Home '
+        '(opened from "See all")', (tester) async {
+      final container = await pumpApp(tester);
+      await tester.tap(find.text('1 project'));
+      await settle(tester);
+      await tapTile(tester, container, AllProjectsScreen);
+      await settle(tester);
+      expect(find.byType(EditorScreen), findsOneWidget);
+
+      await tapMenuEntry(tester, 'All projects');
+      await settle(tester);
+      await expectListRightOverHome(tester);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('an edit made right before the menu opened is there', (
       tester,
