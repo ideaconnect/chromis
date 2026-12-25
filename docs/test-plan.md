@@ -207,6 +207,10 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
 - **`settings_store_test.dart`** - `SettingsStore(baseDir: tmp)`: onboardingSeen
   default false→persist true; segmentationModelId null→persist; proEntitled;
   corrupt `settings.json` → treated as `{}` (never throws).
+- **`grid_style_autosave_test.dart`** - the real `EditorScreen` with a
+  recording repository, on a two-cell collage without photos: border width,
+  corner radius, border color, photo count and undo/redo of a grid change
+  are each autosaved; switching frames saves nothing.
 
 ### 1.7 Config / registry / entitlement - `test/config/`
 - **`ads_config_test.dart`** - `useTestAds==true` → banner/interstitial/rewarded
