@@ -104,7 +104,8 @@ class EditorController extends Notifier<EditorState> {
   void endEdit() => _coalesceKey = null;
 
   /// Replaces the current document (e.g. opening a saved project), resetting
-  /// history. Bumps the id counter past any loaded ids to avoid collisions.
+  /// history. Bumps the id counter past any loaded ids to avoid collisions, and
+  /// raises [EditorState.loadId] so a mounted editor can tell this from an edit.
   void loadProject(Project project) {
     _undoStack.clear();
     _redoStack.clear();
@@ -120,6 +121,7 @@ class EditorController extends Notifier<EditorState> {
     state = EditorState(
       project: project,
       tool: project.isGrid ? EditorTool.grid : EditorTool.adjust,
+      loadId: state.loadId + 1,
     );
   }
 

@@ -416,11 +416,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (prev != null && prev.project.id != next.project.id) {
         _aiUnlockedThisSession = false;
       }
-      // Persist only real document edits - not frame navigation / playback,
-      // which change currentFrameIndex only. Otherwise scrubbing the timeline
-      // (or a playback tick) would rewrite the file and bump it to the top of
-      // Home's "recent" list with no actual edit.
-      if (prev == null || !_sameDocument(prev.project, next.project)) {
+      if (prev != null && prev.loadId != next.loadId) {
+        // A load is not an edit, so nothing is scheduled for the new document.
+        // _pendingSave and its timer stay as they are: they hold the previous
+        // project's last edit. Its queued masks are dropped from the queue,
+        // not deleted: from here on isMaskReferenced answers for the new
+        // document only, and the previous project may still use them on disk.
+        _maskGc.forget();
+      } else if (prev == null || !_sameDocument(prev.project, next.project)) {
+        // Persist only real document edits - not frame navigation / playback,
+        // which change currentFrameIndex only. Otherwise scrubbing the timeline
+        // (or a playback tick) would rewrite the file and bump it to the top of
+        // Home's "recent" list with no actual edit.
         _scheduleSave(next.project);
       }
       // Stop looping playback when the user leaves the Frames tool.
@@ -433,7 +440,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       unawaited(_maskGc.collect(_controller.isMaskReferenced));
     });
     return Scaffold(
-      drawer: const AppDrawer(),
+      drawer: const AppDrawer(inEditor: true),
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {

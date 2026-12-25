@@ -20,10 +20,18 @@ import '../../go_pro/iap.dart';
 /// brand header, primary destinations, a "Go Pro · remove ads" gradient CTA,
 /// and the IDCT footer.
 class AppDrawer extends ConsumerWidget {
-  const AppDrawer({super.key});
+  const AppDrawer({super.key, this.inEditor = false});
+
+  /// Whether the editor hosts this menu. "New project" then replaces that
+  /// editor instead of pushing a second one on top of it: every editor shows
+  /// and saves the one shared document, so two of them would both write the new
+  /// project, and Back from it would land on the new project again.
+  final bool inEditor;
 
   Future<void> _newProject(BuildContext context, WidgetRef ref) async {
     final navigator = Navigator.of(context);
+    // Read before the pop: `ref` throws once the drawer is unmounted.
+    final controller = ref.read(editorControllerProvider.notifier);
     navigator.pop(); // close the drawer
     // The drawer element is now gone - show the sheet on the stable nav context.
     final ctx = navigator.context;
@@ -39,10 +47,14 @@ class AppDrawer extends ConsumerWidget {
       height: size.height,
       createdAt: DateTime.now(),
     );
-    ref.read(editorControllerProvider.notifier).loadProject(project);
+    controller.loadProject(project);
     // Don't persist yet - the editor auto-saves on the first real edit, so an
     // abandoned blank project never litters Recent.
-    if (ctx.mounted) unawaited(ctx.pushNamed(Routes.editor));
+    if (inEditor) {
+      ctx.pushReplacementNamed(Routes.editor);
+    } else {
+      unawaited(ctx.pushNamed(Routes.editor));
+    }
   }
 
   @override

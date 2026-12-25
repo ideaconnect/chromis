@@ -975,7 +975,7 @@ disk leaves the previous file rather than a truncated one. Both the project
 manifests and `settings.json` use it - `settings.json` reads back as `{}` on any
 error, and `{}` means "Pro was never bought".
 
-Two GC rules that are easy to break:
+Three GC rules that are easy to break:
 
 - **A duplicated project owns its masks.** Photos (`img_*`) are shared and
   refcounted across manifests by `sweepOrphanAssets`; masks are NOT, because the
@@ -986,6 +986,12 @@ Two GC rules that are easy to break:
   aborted the sweep - which disabled orphan cleanup for the life of the install.
   Only bytes that will not decode as JSON abort it. `list()` also un-quarantines
   a manifest that parses again, so a downgrade is recoverable.
+- **The editor's mask GC may judge only the document its masks came from.** An
+  editor can still be mounted when another project is loaded into the shared
+  state, and `isMaskReferenced` then answers for the new one, so every mask
+  queued from the old project looked unreachable and was deleted - also one its
+  manifest still used (#99). A load (`EditorState.loadId` changed) therefore
+  makes the collector `forget()` its queue; the orphan sweep reclaims the rest.
 
 ### Ads and consent
 

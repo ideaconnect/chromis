@@ -91,7 +91,8 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   same sizes back); no taps answer null, an undecodable photo fails
   before the encoder is created, and `isAvailable` needs both models.
 - **`mask_store_test.dart`** - `encodePng`↔`decodeAlpha` round-trip (alpha
-  preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced).
+  preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced)
+  and `forget` (empties the queue, deletes nothing, also under a running collect).
   *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
 - **`content_fill_test.dart`** - `contentFillWindow` geometry: a small
   object keeps native resolution, the window clamps to the photo, an
@@ -176,7 +177,9 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
 - **Undo/redo**: `canUndo`/`canRedo`; coalesce folds same-key edits into one step;
   `endEdit` resets key; `_maxHistory=50` cap (push 51, oldest dropped); undo/redo
   clear selection; redo cleared by new commit.
-- `loadProject` resets stacks + `_bumpSeqPast` (new ids beyond loaded max).
+- `loadProject` resets stacks + `_bumpSeqPast` (new ids beyond loaded max);
+  `EditorState.loadId` changes on every load, also of an equal project, and on
+  nothing else (edit, undo, redo, `setTool`, `selectLayer`, `selectFrame`).
 - Canvas: `setCanvasSize` (no-op unchanged; scaleContent scales pos/scale; clamp),
   `cropCanvas` centered, `cropCanvasRect` shift + no-op identical.
 - Frames (dead UI but live logic): `addFrame`/`deleteFrame`(≥1)/`duplicateFrame`/
@@ -190,6 +193,17 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   `duplicate` (fresh ids, `<name> copy`, shared asset paths), `delete`,
   `sweepOrphanAssets(Duration.zero)` (deletes only unreferenced `img_*`/`mask_*`;
   aborts if any manifest unparseable / `.corrupt` present; young files kept).
+- **`load_is_not_an_edit_test.dart`** - the real `EditorScreen` with a recording
+  repository, already mounted when a project is loaded: loading another project
+  saves nothing and the next edit is saved; the same for a project equal to the
+  open one.
+- **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
+  through the real router and a recording repository. From Home it opens the
+  editor on a new project and saves nothing. From the editor it replaces that
+  editor (one Back is Home) and the new project's first edit is saved once; the
+  previous project's last edit, still pending after a failed save, reaches the
+  repository, and a mask file it shares between two layers stays on disk after an
+  erase stroke on one of them (a real stroke on real PNGs).
 - **`settings_store_test.dart`** - `SettingsStore(baseDir: tmp)`: onboardingSeen
   default false→persist true; segmentationModelId null→persist; proEntitled;
   corrupt `settings.json` → treated as `{}` (never throws).
@@ -340,7 +354,7 @@ Gherkin `.feature` + `bdd_widget_test`-generated tests, run via `./e2e.ps1`.
   that clears the seen-flag).
 - **`home.feature`** - Home shows New project + empty Recent ("No projects yet");
   hamburger opens drawer; drawer "All projects" → All Projects screen; "About" →
-  About sheet; New project → size sheet → editor.
+  About sheet; drawer "New project" → size sheet → editor.
 - **`canvas_size.feature`** - size sheet presets set W×H; invalid (0 / <16 / >8192)
   disables Create; custom valid enables it; editor "Canvas size" resize + "Scale
   layers to fit".

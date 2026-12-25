@@ -11,6 +11,8 @@ import './../../test/step/i_see.dart';
 import './../../test/step/no_unhandled_error_occurred.dart';
 import './../../test/step/i_open_the_menu.dart';
 import './../../test/step/i_tap.dart';
+import './../../test/step/i_tap_in_the_menu.dart';
+import './../../test/step/the_editor_is_shown.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -37,6 +39,14 @@ void main() {
       await iOpenTheMenu(tester);
       await iTap(tester, 'About');
       await iSee(tester, 'The great work we build on');
+      await noUnhandledErrorOccurred(tester);
+    });
+    testWidgets('''The menu starts a new project''', (tester) async {
+      await theAppIsFreshlyLaunched(tester);
+      await iOpenTheMenu(tester);
+      await iTapInTheMenu(tester, 'New project');
+      await iTap(tester, 'Create');
+      await theEditorIsShown(tester);
       await noUnhandledErrorOccurred(tester);
     });
   });

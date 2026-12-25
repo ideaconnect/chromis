@@ -13,11 +13,18 @@ class EditorState {
     required this.project,
     this.selectedLayerId,
     this.tool = EditorTool.adjust,
+    this.loadId = 0,
   });
 
   final Project project;
   final String? selectedLayerId;
   final EditorTool tool;
+
+  /// Which [EditorController.loadProject] call this document came from. Two
+  /// states with different ids are two loaded documents and never an edit of
+  /// one, however alike the projects are - which is why it is part of `==`:
+  /// loading a project equal to the open one has to reach the listeners too.
+  final int loadId;
 
   Frame get currentFrame => project.currentFrame;
 
@@ -44,6 +51,7 @@ class EditorState {
           ? null
           : (selectedLayerId ?? this.selectedLayerId),
       tool: tool ?? this.tool,
+      loadId: loadId,
     );
   }
 
@@ -52,8 +60,9 @@ class EditorState {
       other is EditorState &&
       other.project == project &&
       other.selectedLayerId == selectedLayerId &&
-      other.tool == tool;
+      other.tool == tool &&
+      other.loadId == loadId;
 
   @override
-  int get hashCode => Object.hash(project, selectedLayerId, tool);
+  int get hashCode => Object.hash(project, selectedLayerId, tool, loadId);
 }
