@@ -2792,10 +2792,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  /// The design's AI-Cut bottom sheet: pick the on-device engine (ML Kit vs
-  /// U²-Net) then remove the selected photo's background. Reuses the persisted
-  /// [SegModel] preference and [_removeBackground]; processing shows on the
-  /// canvas overlay. (Object-removal mode + edge-feather land next.)
   /// Runs the preferred engine over [image] and returns the raw mask (no
   /// commit), so the sheet can feather it before applying.
   Future<SegmentationResult?> _segment(ImageLayer image) {
@@ -2841,6 +2837,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     return true;
   }
 
+  /// The design's AI-Cut bottom sheet for the selected photo: remove its
+  /// background with an on-device engine (ML Kit or U²-Net, the persisted
+  /// [SegModel] preference), or switch to removing an object. The sheet shows
+  /// the processing itself, and its done stage has the edge feather.
   void _showBgSheet() {
     final selected = ref.read(editorControllerProvider).selectedLayer;
     final image = selected is ImageLayer ? selected : null;
@@ -2870,6 +2870,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 sheetRef.watch(segModelProvider).asData?.value ??
                 SegModel.builtin;
 
+            // Not a bare pop: a sheet the user has just dismissed stays mounted
+            // while it slides out, and a pop then takes the editor's route.
+            void closeSheet() {
+              if (sheetCtx.mounted &&
+                  (ModalRoute.of(sheetCtx)?.isCurrent ?? false)) {
+                Navigator.of(sheetCtx).pop();
+              }
+            }
+
             Future<void> run() async {
               // Watch one rewarded ad per session to unlock AI (Pro skips it).
               if (!await _ensureAiAllowed() || !sheetCtx.mounted) return;
@@ -2880,36 +2889,51 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               }
               engineLabel = model.labelOf(_l10n);
               setSheet(() => stage = 'processing');
-              final result = await _segment(image);
-              // Deliberately not keyed on the sheet's `mounted`. The sheet
-              // is dismissible and the engine keeps running regardless, so
-              // keying the apply on `sheetCtx.mounted` meant a reflexive
-              // back-press threw a finished cut-out away with no toast, no
-              // spinner and nothing on the canvas to show for the wait.
-              if (!_stillOpen(loadId)) return;
-              if (result == null) {
+              try {
+                final result = await _segment(image);
+                // Deliberately not keyed on the sheet's `mounted`. The sheet
+                // is dismissible and the engine keeps running regardless, so
+                // keying the apply on `sheetCtx.mounted` meant a reflexive
+                // back-press threw a finished cut-out away with no toast, no
+                // spinner and nothing on the canvas to show for the wait.
+                if (!_stillOpen(loadId)) return;
+                if (result == null) {
+                  if (sheetCtx.mounted) setSheet(() => stage = 'choose');
+                  _toast(_l10n.bgRemovalUnavailable, ok: false);
+                  return;
+                }
+                raw = result.mask;
+                final applied = await _applyCutout(
+                  image,
+                  raw!,
+                  loadId: loadId,
+                  keepLargest: autoRefine,
+                  feather: feather.round(),
+                );
+                // Another project is open. That takes a dismissed sheet, so
+                // there is no stage left to change.
+                if (!_stillOpen(loadId)) return;
+                if (!applied) {
+                  // The layer is gone, and _applyCutout has said so. A merge
+                  // can replace it under an open sheet, which has nothing
+                  // left to offer.
+                  closeSheet();
+                  return;
+                }
+                if (!sheetCtx.mounted) {
+                  // Dismissed mid-run: the work landed anyway, so say so - the
+                  // sheet's own "done" stage is not there to report it.
+                  _toast(_l10n.backgroundRemovedWith(engineLabel));
+                  return;
+                }
+                setSheet(() => stage = 'done');
+              } catch (_) {
+                // As from the panel. Not only exceptions: a mask that cannot
+                // be encoded throws a StateError.
+                if (!_stillOpen(loadId)) return;
                 if (sheetCtx.mounted) setSheet(() => stage = 'choose');
-                _toast(_l10n.bgRemovalUnavailable, ok: false);
-                return;
+                _toast(_l10n.bgRemovalFailed, ok: false);
               }
-              raw = result.mask;
-              final applied = await _applyCutout(
-                image,
-                raw!,
-                loadId: loadId,
-                keepLargest: autoRefine,
-                feather: feather.round(),
-              );
-              // The layer is gone or another project is open. Both take a
-              // dismissed sheet, so there is no stage left to change.
-              if (!applied || !_stillOpen(loadId)) return;
-              if (!sheetCtx.mounted) {
-                // Dismissed mid-run: the work landed anyway, so say so - the
-                // sheet's own "done" stage is not there to report it.
-                _toast(_l10n.backgroundRemovedWith(engineLabel));
-                return;
-              }
-              setSheet(() => stage = 'done');
             }
 
             final List<Widget> children;
@@ -2995,13 +3019,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         activeColor: context.colors.cyan,
                         label: feather.round().toString(),
                         onChanged: (v) => setSheet(() => feather = v),
-                        onChangeEnd: (v) => _applyCutout(
-                          image,
-                          raw!,
-                          loadId: loadId,
-                          keepLargest: autoRefine,
-                          feather: v.round(),
-                        ),
+                        onChangeEnd: (v) async {
+                          try {
+                            final applied = await _applyCutout(
+                              image,
+                              raw!,
+                              loadId: loadId,
+                              keepLargest: autoRefine,
+                              feather: v.round(),
+                            );
+                            // The photo can be merged away on "done" too.
+                            if (!applied && _stillOpen(loadId)) closeSheet();
+                          } catch (_) {
+                            // The slider keeps its value: a tap on the same
+                            // spot calls this again, which is the retry.
+                            if (_stillOpen(loadId)) {
+                              _toast(_l10n.bgRemovalFailed, ok: false);
+                            }
+                          }
+                        },
                       ),
                     ),
                   ],
