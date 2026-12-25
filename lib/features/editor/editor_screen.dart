@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -211,16 +210,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Closes the current undo step when a slider drag ends.
   void _endSliderEdit(double _) => _controller.endEdit();
 
-  /// Whether two projects are the same *document* - everything that gets
-  /// persisted except the transient current-frame index (frame navigation and
-  /// playback must not count as edits).
+  /// Whether two projects are the same *document*: everything except the
+  /// transient current-frame index (frame navigation and playback must not
+  /// count as edits). Compares whole projects, so whatever `Project.==`
+  /// covers counts as an edit without being listed here.
   bool _sameDocument(Project a, Project b) =>
-      a.id == b.id &&
-      a.name == b.name &&
-      a.fps == b.fps &&
-      a.canvasWidth == b.canvasWidth &&
-      a.canvasHeight == b.canvasHeight &&
-      listEquals(a.frames, b.frames);
+      a.copyWith(currentFrameIndex: b.currentFrameIndex) == b;
 
   /// Debounced auto-save of the document to disk.
   void _scheduleSave(Project project) {
