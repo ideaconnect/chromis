@@ -203,6 +203,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   EditorController get _controller =>
       ref.read(editorControllerProvider.notifier);
 
+  /// The load the open document came from. Work that awaits anything reads this
+  /// when the user asks for it - before the first `await`, and before it waits
+  /// in a queue - and hands it to [_stillOpen] before it applies its result.
+  int get _openLoad => ref.read(editorControllerProvider).loadId;
+
+  /// Whether the document the work was started on is still the open one.
+  ///
+  /// `mounted` alone cannot tell: another project can be loaded under a mounted
+  /// editor, and layer ids repeat between projects, so a late result would be
+  /// applied to the other project's layer of the same id and autosaved (#103).
+  /// It is dropped instead, without a toast - that would speak about a project
+  /// the user has left.
+  bool _stillOpen(int loadId) => mounted && _openLoad == loadId;
+
   /// [ok] false paints the toast's status dot red - the pill used to report a
   /// failure with a success badge.
   void _toast(String m, {bool ok = true}) => showSmToast(context, m, ok: ok);
@@ -2686,6 +2700,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// engine, clean up the mask, persist it and apply it to the layer (undoable
   /// via the controller's history). Gracefully reports when no engine can run.
   Future<void> _removeBackground(ImageLayer image, {bool refine = true}) async {
+    final loadId = _openLoad;
     // A Resize image swaps this photo for one of another size, and a cut-out
     // made for the old one must not land on it - the button shows busy then.
     if (_resizing) return;
@@ -2702,7 +2717,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         preferredId: preferred.engineId,
       );
       if (result == null) {
-        if (mounted) {
+        if (_stillOpen(loadId)) {
           _toast(_l10n.bgRemovalUnavailable, ok: false);
         }
         return;
@@ -2714,9 +2729,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // `ref` after an await is unsafe once unmounted - in riverpod 3.x that is
       // a real StateError, which the catch below would have swallowed as
       // "couldn't remove the background".
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       final path = await ref.read(maskStoreProvider).save(mask, id: image.id);
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       // The overlay does not block the dock or the Layers panel, so the layer
       // may have been deleted - or the frame switched - while this ran.
       // Applying to a document that no longer has it is a no-op that used to
@@ -2727,7 +2742,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       }
       _maskGc.supersede(image.maskPath, path);
       _controller.setImageMask(image.id, path);
-      if (mounted) {
+      if (_stillOpen(loadId)) {
         // Report which engine actually ran - it may differ from the preference
         // if that one was unavailable and the registry fell through.
         final used = SegModel.fromEngineId(result.engineId);
@@ -2738,7 +2753,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         );
       }
     } catch (_) {
-      if (mounted) {
+      if (_stillOpen(loadId)) {
         _toast(_l10n.bgRemovalFailed, ok: false);
       }
     } finally {
@@ -2765,9 +2780,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Processes [mask] (keep-largest + [feather]) and applies it to [image] as
   /// its cut-out alpha. Re-callable from the done stage's feather slider.
-  Future<void> _applyCutout(
+  ///
+  /// Answers whether it was applied: false when the layer is gone, which it
+  /// says itself, or when the document of [loadId] is no longer the open one.
+  Future<bool> _applyCutout(
     ImageLayer image,
     AlphaMask mask, {
+    required int loadId,
     required bool keepLargest,
     required int feather,
   }) async {
@@ -2776,19 +2795,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       keepLargest: keepLargest,
       feather: feather,
     );
-    if (!mounted) return; // `ref` after an await needs the screen alive
+    if (!_stillOpen(loadId)) return false;
     final path = await ref
         .read(maskStoreProvider)
         .save(processed, id: image.id);
-    if (!mounted) return;
+    if (!_stillOpen(loadId)) return false;
     // The layer can be deleted while this runs - nothing blocks the dock or
     // the Layers panel during a cut-out.
     if (!_controller.hasLayer(image.id)) {
       _toast(_l10n.layerGoneCutoutDiscarded, ok: false);
-      return;
+      return false;
     }
     _maskGc.supersede(image.maskPath, path);
     _controller.setImageMask(image.id, path);
+    return true;
   }
 
   void _showBgSheet() {
@@ -2798,6 +2818,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _toast(_l10n.selectPhotoToCutOut, ok: false);
       return;
     }
+    final loadId = _openLoad;
     var objectMode = false;
     var autoRefine = true;
     var stage = 'choose'; // choose | processing | done
@@ -2830,25 +2851,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               engineLabel = model.labelOf(_l10n);
               setSheet(() => stage = 'processing');
               final result = await _segment(image);
-              // Deliberately the SCREEN's `mounted`, not the sheet's. The sheet
+              // Deliberately not keyed on the sheet's `mounted`. The sheet
               // is dismissible and the engine keeps running regardless, so
               // keying the apply on `sheetCtx.mounted` meant a reflexive
               // back-press threw a finished cut-out away with no toast, no
               // spinner and nothing on the canvas to show for the wait.
-              if (!mounted) return;
+              if (!_stillOpen(loadId)) return;
               if (result == null) {
                 if (sheetCtx.mounted) setSheet(() => stage = 'choose');
                 _toast(_l10n.bgRemovalUnavailable, ok: false);
                 return;
               }
               raw = result.mask;
-              await _applyCutout(
+              final applied = await _applyCutout(
                 image,
                 raw!,
+                loadId: loadId,
                 keepLargest: autoRefine,
                 feather: feather.round(),
               );
-              if (!mounted) return;
+              // The layer is gone or another project is open. Both take a
+              // dismissed sheet, so there is no stage left to change.
+              if (!applied || !_stillOpen(loadId)) return;
               if (!sheetCtx.mounted) {
                 // Dismissed mid-run: the work landed anyway, so say so - the
                 // sheet's own "done" stage is not there to report it.
@@ -2944,6 +2968,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         onChangeEnd: (v) => _applyCutout(
                           image,
                           raw!,
+                          loadId: loadId,
                           keepLargest: autoRefine,
                           feather: v.round(),
                         ),
@@ -3233,16 +3258,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// order - overlapping async applies (esp. the cold-cache rebuild-after-await)
   /// can't interleave and drop each other's dabs.
   void _applyEraseStroke(List<Offset> pointsLogical, int trailTicket) {
+    final loadId = _openLoad;
     _strokeLock = _strokeLock
-        .then((_) => _runEraseStroke(pointsLogical, trailTicket))
+        .then((_) => _runEraseStroke(pointsLogical, trailTicket, loadId))
         .catchError((Object _) {})
         // The floor under every silent exit below - not an ImageLayer, no
-        // working mask, every point outside the photo, unmounted mid-await, or
-        // the catch that toasts brushFailed. None of those commits anything, so
-        // without this a stroke that quietly did nothing would leave its blue
-        // trail on the photo for the rest of the session, waiting for pixels
-        // that are not coming. A stroke that DID commit has already been
-        // recorded, and retireIfUncommitted leaves it alone.
+        // working mask, every point outside the photo, unmounted or another
+        // project opened mid-await, or the catch that toasts brushFailed. None
+        // of those commits anything, so without this a stroke that quietly did
+        // nothing would leave its blue trail on the photo for the rest of the
+        // session, waiting for pixels that are not coming. A stroke that DID
+        // commit has already been recorded, and retireIfUncommitted leaves it
+        // alone.
         .whenComplete(() => _eraseTrail.retireIfUncommitted(trailTicket));
   }
 
@@ -3251,9 +3278,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// and apply - undoable per stroke. A working mask is cached across dabs so we
   /// don't decode the mask file every time; it reloads on a layer/mask change.
   /// Loads (or reuses) the working mask + image size for [layer]. Shared by
-  /// the Erase brush and tap-to-remove (#83); false when the widget unmounted
-  /// mid-load.
-  Future<bool> _ensureWorkingMask(ImageLayer layer) async {
+  /// the Erase brush and tap-to-remove (#83); false when the document of
+  /// [loadId] stopped being the open one mid-load.
+  Future<bool> _ensureWorkingMask(ImageLayer layer, int loadId) async {
     if (_workingMask != null &&
         _workingImageSize != null &&
         _workingMaskLayerId == layer.id &&
@@ -3265,7 +3292,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final mask = layer.maskPath != null
         ? await ref.read(maskStoreProvider).load(layer.maskPath!)
         : AlphaMask.filled(size.width.round(), size.height.round(), 255);
-    if (!mounted) return false;
+    if (!_stillOpen(loadId)) return false;
     _workingImageSize = size;
     _workingMask = mask;
     _workingMaskLayerId = layer.id;
@@ -3277,11 +3304,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Future<void> _runEraseStroke(
     List<Offset> pointsLogical,
     int trailTicket,
+    int loadId,
   ) async {
+    // It may have waited behind other work: the selection read below is the
+    // open document's, whichever that is by now.
+    if (!_stillOpen(loadId)) return;
     final layer = ref.read(editorControllerProvider).selectedLayer;
     if (layer is! ImageLayer) return;
     try {
-      if (!await _ensureWorkingMask(layer)) return;
+      if (!await _ensureWorkingMask(layer, loadId)) return;
       final mapper = MaskMapper(
         imageSize: _workingImageSize!,
         position: layer.transform.position,
@@ -3302,15 +3333,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           soft: _softEdges,
         ),
       );
-      if (!mounted) return;
-      _workingMask = painted;
+      if (!_stillOpen(loadId)) return;
       final path = await ref
           .read(maskStoreProvider)
           .save(painted, id: layer.id);
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       // The mask this stroke replaces becomes an undo-only reference; queue it
       // for reclamation once it drops out of history.
       _maskGc.supersede(layer.maskPath, path);
+      // Only now, with its path: kept under the old one, a stroke that was
+      // dropped above would come back with the next stroke once this project
+      // is open again here - same layer id, photo and mask.
+      _workingMask = painted;
       _workingMaskPath = path;
       _controller.setImageMask(layer.id, path);
       // Hand the trail over to the renderer: keep drawing this stroke until a
@@ -3318,15 +3352,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // setImageMask, which is where the re-decode starts rather than ends.
       _eraseTrail.markCommitted(trailTicket, path);
     } catch (_) {
-      if (mounted) _toast(_l10n.brushFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.brushFailed, ok: false);
     }
   }
 
   /// Enqueues a remove-object tap on the same lock as erase strokes, so a tap
   /// can't interleave with an in-flight brush apply on the same mask (#83).
   void _applyObjectRemoval(Offset pointLogical) {
+    final loadId = _openLoad;
     _strokeLock = _strokeLock
-        .then((_) => _removeObjectAt(pointLogical))
+        .then((_) => _removeObjectAt(pointLogical, loadId))
         .catchError((Object _) {});
   }
 
@@ -3334,12 +3369,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// at any time, or from the sheet this shows the first time it is needed,
   /// with the quality this phone's memory suggests preselected. Dismissing the
   /// sheet answers false and saves nothing, so the next fill asks again.
-  Future<bool> _ensureFillQualityChosen() async {
+  /// Nothing is asked once the document of [loadId] is not the open one.
+  Future<bool> _ensureFillQualityChosen(int loadId) async {
     if (await ref.read(fillQualityProvider.future) != null) return true;
     final recommended = await ref.read(
       fillQualityRecommendationProvider.future,
     );
-    if (!mounted) return false;
+    // Both, though the second says the first: the analyzer only takes a plain
+    // `mounted` as leave to use the context below.
+    if (!mounted || !_stillOpen(loadId)) return false;
     final picked = await FillQualitySheet.show(
       context,
       recommended: recommended,
@@ -3352,11 +3390,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Tier-1 object removal (#83): the tapped 4-connected blob of the cutout's
   /// alpha is subtracted (with a feathered seam) - no ML involved. Tapping the
   /// largest blob (the subject) or transparency is a safe no-op.
-  Future<void> _removeObjectAt(Offset pointLogical) async {
+  Future<void> _removeObjectAt(Offset pointLogical, int loadId) async {
+    // Queued, like a stroke - see [_runEraseStroke].
+    if (!_stillOpen(loadId)) return;
     final layer = ref.read(editorControllerProvider).selectedLayer;
     if (layer is! ImageLayer) return;
     try {
-      if (!await _ensureWorkingMask(layer)) return;
+      if (!await _ensureWorkingMask(layer, loadId)) return;
       final mapper = MaskMapper(
         imageSize: _workingImageSize!,
         position: layer.transform.position,
@@ -3369,7 +3409,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // The first Fill asks how to fill (#68). Here, before any work and before
       // the ad gate: nothing has changed yet, so backing out of the question
       // costs nothing - not the tap, and not an ad.
-      if (_fillMode && !await _ensureFillQualityChosen()) return;
+      if (_fillMode && !await _ensureFillQualityChosen(loadId)) return;
       // AI object removal is gated like the other AI actions (once per session;
       // Pro skips). Placed after the "hit the photo" checks so an empty-space
       // tap never spends the unlock, and it can't be routed around via the
@@ -3384,38 +3424,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         maskPoint.dx.round(),
         maskPoint.dy.round(),
       );
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       switch (result.outcome) {
         case RemoveTapOutcome.miss:
-          if (mounted) _toast(_l10n.nothingToRemoveThere, ok: false);
+          if (_stillOpen(loadId)) _toast(_l10n.nothingToRemoveThere, ok: false);
         case RemoveTapOutcome.subject:
           // The tapped blob IS (or touches) the biggest one - the free CC
           // tier can't carve an attached object out. Escalate to the
           // point-prompt model (#86): tap coords are already source px.
-          await _samRemoveAt(layer, maskPoint);
+          await _samRemoveAt(layer, maskPoint, loadId);
         case RemoveTapOutcome.removed:
           if (_fillMode) {
             // Fill the removed blob with rebuilt background rather than
             // cutting it out to transparency.
             final blob = await _removedRegion(_workingMask!, result.mask!);
-            if (!mounted) return;
-            await _inpaintObject(layer, blob, _workingMask!);
+            if (!_stillOpen(loadId)) return;
+            await _inpaintObject(layer, blob, _workingMask!, loadId);
           } else {
-            await _applyRemovedMask(layer, result.mask!);
-            if (mounted) _toast(_l10n.objectRemoved);
+            await _applyRemovedMask(layer, result.mask!, loadId);
+            if (_stillOpen(loadId)) _toast(_l10n.objectRemoved);
           }
       }
     } catch (_) {
-      if (mounted) _toast(_l10n.objectRemoveFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.objectRemoveFailed, ok: false);
     }
   }
 
   /// Persists [next] as the layer's mask - shared by both removal tiers.
-  Future<void> _applyRemovedMask(ImageLayer layer, AlphaMask next) async {
-    _workingMask = next;
+  Future<void> _applyRemovedMask(
+    ImageLayer layer,
+    AlphaMask next,
+    int loadId,
+  ) async {
     final path = await ref.read(maskStoreProvider).save(next, id: layer.id);
-    if (!mounted) return;
+    if (!_stillOpen(loadId)) return;
     _maskGc.supersede(layer.maskPath, path);
+    _workingMask = next; // not before the check, as for a stroke
     _workingMaskPath = path;
     _controller.setImageMask(layer.id, path);
   }
@@ -3440,21 +3484,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// object, subtracted from the cutout. Guarded so a tap on the subject
   /// itself (SAM returning essentially the whole remaining foreground) never
   /// removes the layer.
-  Future<void> _samRemoveAt(ImageLayer layer, Offset maskPoint) async {
+  Future<void> _samRemoveAt(
+    ImageLayer layer,
+    Offset maskPoint,
+    int loadId,
+  ) async {
     // Capability gate first: on denied devices (and after a hard engine
     // failure) short-circuit before paying any decode/encoder cost, and be
     // honest that the CAPABILITY is missing - this is not the user's tap.
     final capability = await ref.read(aiCapabilityProvider.future);
     if (!capability.samAllowed || _samEngineFailed) {
-      if (mounted) _toast(samUnavailableMessage, ok: false);
+      if (_stillOpen(loadId)) _toast(samUnavailableMessage, ok: false);
       return;
     }
     final engine = ref.read(objectSegmentationEngineProvider);
     if (!await engine.isAvailable()) {
-      if (mounted) _toast(samUnavailableMessage, ok: false);
+      if (_stillOpen(loadId)) _toast(samUnavailableMessage, ok: false);
       return;
     }
-    if (mounted) setState(() => _samBusy = true);
+    if (!_stillOpen(loadId)) return;
+    setState(() => _samBusy = true);
     try {
       final AlphaMask? object;
       try {
@@ -3469,10 +3518,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         // mask-save IO error, say) are retryable and must not disable the
         // tier.
         _samEngineFailed = true;
-        if (mounted) _toast(_l10n.objectRemoveFailed, ok: false);
+        if (_stillOpen(loadId)) _toast(_l10n.objectRemoveFailed, ok: false);
         return;
       }
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       final current = _workingMask;
       if (object == null || current == null) {
         _toast(_l10n.noObjectThere, ok: false);
@@ -3481,7 +3530,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // Overlap with what the cutout currently keeps - a per-pixel pass over
       // the full mask, so off the UI isolate (docs/reviews/2026-07-19-review.md).
       final stats = await _maskOverlap(current, object);
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       if (stats.overlap == 0) {
         _toast(_l10n.noObjectThere, ok: false);
         return;
@@ -3493,16 +3542,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // Fill mode: replace the object with synthesized background instead of
       // erasing it to transparency (falls back to erase if the model can't run).
       if (_fillMode) {
-        await _inpaintObject(layer, object, current);
+        await _inpaintObject(layer, object, current, loadId);
         return;
       }
       // Feather + subtract are two more full-mask passes - same treatment.
       final next = await _subtractObject(current, object);
-      if (!mounted) return;
-      await _applyRemovedMask(layer, next);
-      if (mounted) _toast(_l10n.objectRemoved);
+      if (!_stillOpen(loadId)) return;
+      await _applyRemovedMask(layer, next, loadId);
+      if (_stillOpen(loadId)) _toast(_l10n.objectRemoved);
     } catch (_) {
-      if (mounted) _toast(_l10n.objectRemoveFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.objectRemoveFailed, ok: false);
     } finally {
       if (mounted) setState(() => _samBusy = false);
     }
@@ -3515,24 +3564,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     ImageLayer layer,
     AlphaMask object,
     AlphaMask current,
+    int loadId,
   ) async {
     if (mounted) setState(() => _inpainting = true);
     try {
       final filled = await _tryInpaint(layer, object);
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       if (filled == null) {
         final next = await _subtractObject(current, object);
-        if (!mounted) return;
-        await _applyRemovedMask(layer, next);
-        if (mounted) _toast(_l10n.fillUnavailable, ok: false);
+        if (!_stillOpen(loadId)) return;
+        await _applyRemovedMask(layer, next, loadId);
+        if (_stillOpen(loadId)) _toast(_l10n.fillUnavailable, ok: false);
         return;
       }
       final newPath = await ref
           .read(imageImportServiceProvider)
           .storeBytes(filled);
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       _controller.replaceImageAsset(layer.id, newPath);
-      if (mounted) _toast(_l10n.objectFilled);
+      if (_stillOpen(loadId)) _toast(_l10n.objectFilled);
     } finally {
       if (mounted) setState(() => _inpainting = false);
     }
@@ -3960,6 +4010,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Future<void> _merge(List<List<Layer>> groups, String doneMessage) async {
     if (_merging) return;
     setState(() => _merging = true);
+    final loadId = _openLoad;
     final project = ref.read(editorControllerProvider).project;
     final imports = ref.read(imageImportServiceProvider);
     try {
@@ -3982,11 +4033,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
         );
       }
-      if (!mounted) return;
+      if (!_stillOpen(loadId)) return;
       _controller.applyMerges(specs);
       _toast(doneMessage);
     } catch (_) {
-      if (mounted) _toast(_l10n.mergeFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.mergeFailed, ok: false);
     } finally {
       if (mounted) setState(() => _merging = false);
     }
@@ -4013,34 +4064,41 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Imports a photo straight into Photo Grid cell [cellId] - the empty-cell
   /// tap on the canvas.
   Future<void> _pickPhotoIntoCell(String cellId) async {
+    final loadId = _openLoad;
     try {
       final path = await ref.read(imageImportServiceProvider).pickFromGallery();
       if (path == null) return; // cancelled
+      final pixels = await _decodeImageSize(path);
+      if (!_stillOpen(loadId)) return;
       _controller.addPhotoToCell(
         assetPath: path,
         cellId: cellId,
-        pixels: await _decodeImageSize(path),
+        pixels: pixels,
         photoLabel: _l10n.photoLayerDefault,
       );
     } catch (_) {
-      if (mounted) _toast(_l10n.importPhotoFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.importPhotoFailed, ok: false);
     }
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
+    final loadId = _openLoad;
     final service = ref.read(imageImportServiceProvider);
     try {
       final path = source == ImageSource.camera
           ? await service.pickFromCamera()
           : await service.pickFromGallery();
       if (path == null) return; // cancelled
+      if (!_stillOpen(loadId)) return;
       // In a collage a photo belongs to a cell, cover-scaled to fill it.
       final cell = _targetCell();
       if (cell != null) {
+        final pixels = await _decodeImageSize(path);
+        if (!_stillOpen(loadId)) return;
         _controller.addPhotoToCell(
           assetPath: path,
           cellId: cell,
-          pixels: await _decodeImageSize(path),
+          pixels: pixels,
           photoLabel: _l10n.photoLayerDefault,
         );
         return;
@@ -4050,6 +4108,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // "Open a photo" on Home.) The first photo is placed scaled to FIT.
       final wasEmpty = ref.read(editorControllerProvider).layers.isEmpty;
       final pixels = wasEmpty ? await _decodeImageSize(path) : null;
+      if (!_stillOpen(loadId)) return;
       final layer = _controller.addImageLayer(
         assetPath: path,
         photoLabel: _l10n.photoLayerDefault,
@@ -4070,7 +4129,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       }
       _controller.setTool(EditorTool.adjust);
     } catch (_) {
-      if (mounted) _toast(_l10n.importPhotoFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.importPhotoFailed, ok: false);
     }
   }
 
@@ -4092,11 +4151,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Pastes an image from the clipboard as a new image layer.
   Future<void> _pastePhoto() async {
+    final loadId = _openLoad;
     final service = ref.read(imageImportServiceProvider);
     try {
       final path = await service.pasteFromClipboard();
+      if (!_stillOpen(loadId)) return;
       if (path == null) {
-        if (mounted) _toast(_l10n.noImageInClipboard, ok: false);
+        _toast(_l10n.noImageInClipboard, ok: false);
         return;
       }
       _controller.addImageLayer(
@@ -4105,7 +4166,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       );
       _controller.setTool(EditorTool.adjust);
     } catch (_) {
-      if (mounted) _toast(_l10n.pasteFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.pasteFailed, ok: false);
     }
   }
 
@@ -4273,16 +4334,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     ResampleMethod method,
   ) async {
     if (_resizing) return;
+    final loadId = _openLoad;
     setState(() => _resizing = true);
     try {
       await _bgRemovalSettled;
       final job = _strokeLock.then(
-        (_) => _runResizeImage(width, height, method),
+        (_) => _runResizeImage(width, height, method, loadId),
       );
       _strokeLock = job.catchError((Object _) {});
       await job;
     } catch (_) {
-      if (mounted) _toast(_l10n.imageResizeFailed, ok: false);
+      if (_stillOpen(loadId)) _toast(_l10n.imageResizeFailed, ok: false);
     } finally {
       if (mounted) setState(() => _resizing = false);
     }
@@ -4292,13 +4354,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     int width,
     int height,
     ResampleMethod method,
+    int loadId,
   ) async {
-    if (!mounted) return;
+    // It waited for a cut-out and for the strokes before it.
+    if (!_stillOpen(loadId)) return;
     final project = ref.read(editorControllerProvider).project;
     final photos = await ref
         .read(photoResamplerProvider)
         .resample(project, width: width, height: height, method: method);
-    if (!mounted) return;
+    if (!_stillOpen(loadId)) return;
     _controller.resizeImage(width, height, photos: photos);
     // The masks it replaced are now reachable only through undo; let the GC
     // reclaim each once it drops out of history, as a brush stroke's would.
