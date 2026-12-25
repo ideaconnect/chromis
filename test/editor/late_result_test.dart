@@ -132,12 +132,17 @@ void main() {
     await e.tap(find.text(en.removeBackground));
   }
 
-  /// The AI Cut sheet, dismissed while its engine runs.
-  Future<void> cutOutFromSheet(_Editor e) async {
+  /// Opens the AI Cut sheet on the photo and runs it.
+  Future<void> runSheet(_Editor e) async {
     e.controller.selectLayer('l_1');
     await e.tester.pump();
     await e.tap(find.text(en.aiCut));
     await e.tap(find.widgetWithText(FilledButton, en.removeBackground));
+  }
+
+  /// The AI Cut sheet, dismissed while its engine runs.
+  Future<void> cutOutFromSheet(_Editor e) async {
+    await runSheet(e);
     await e.untilHeld();
     expect(find.text(en.engineWorking(engineName)), findsOneWidget);
     await e.tester.tapAt(const Offset(200, 20)); // the scrim
@@ -349,7 +354,7 @@ void main() {
       from: cutOutAlpha,
       ask: cutOutFromSheet,
       says: [en.backgroundRemovedWith(engineName)],
-      failures: {noEngine: en.bgRemovalUnavailable},
+      failures: {broken: en.bgRemovalFailed, noEngine: en.bgRemovalUnavailable},
     );
 
     row(
@@ -358,6 +363,7 @@ void main() {
       from: cutOutAlpha,
       ask: cutOutFromSheet,
       says: [en.backgroundRemovedWith(engineName)],
+      failures: {broken: en.bgRemovalFailed},
     );
 
     row(
@@ -584,6 +590,169 @@ void main() {
       }
     },
   );
+
+  // Work that ends badly under a sheet the user is still looking at (#106).
+  group('the sheet that is still open:', () {
+    final spinner = find.text(en.engineWorking(engineName));
+    final feather = find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.byType(Slider),
+    );
+
+    Future<void> runToDone(_Editor e) async {
+      await runSheet(e);
+      await e.until(() => feather.evaluate().isNotEmpty, 'the done stage');
+    }
+
+    /// Waits for what is said and lets whatever follows it happen.
+    Future<void> settle(_Editor e) async {
+      final rounds = await e.until(() => e.toasts.isNotEmpty, 'a toast');
+      await e.rounds(rounds + 10);
+    }
+
+    /// One toast about the deleted layer, no sheet, and still the editor.
+    Future<void> expectSheetClosed(_Editor e) async {
+      await settle(e);
+      // A popped editor takes a transition of its own to go.
+      await e.tester.pump(const Duration(seconds: 1));
+      expect(e.toasts, [en.layerGoneCutoutDiscarded]);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.byType(EditorScreen), findsOneWidget);
+      expect(spinner, findsNothing);
+    }
+
+    for (final (name, at, failure) in <(String, _Step, Object)>[
+      ('the mask cannot be saved', _Step.maskSave, broken),
+      ('the engine fails', _Step.cutOut, StateError('held')),
+    ]) {
+      testWidgets('offers the cut-out again when $name', (tester) async {
+        final e = await _Editor.mount(
+          tester,
+          alpha,
+          newPhoto: newPhoto,
+          at: at,
+          failure: failure,
+        );
+        await runSheet(e);
+        await e.untilHeld();
+        expect(spinner, findsOneWidget);
+        e.letGo();
+        await settle(e);
+        expect(e.toasts, [en.bgRemovalFailed]);
+        expect(spinner, findsNothing);
+        expect(
+          find.widgetWithText(FilledButton, en.removeBackground),
+          findsOneWidget,
+        );
+        await e.close();
+      });
+    }
+
+    testWidgets('closes when its photo is deleted while the engine runs', (
+      tester,
+    ) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.cutOut,
+      );
+      await runSheet(e);
+      await e.untilHeld();
+      e.controller.removeLayer('l_1');
+      e.letGo();
+      await expectSheetClosed(e);
+      await e.close();
+    });
+
+    testWidgets('is not popped again while it is already on its way out', (
+      tester,
+    ) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+      );
+      await runSheet(e);
+      await e.untilHeld();
+      e.controller.removeLayer('l_1');
+      await tester.tapAt(const Offset(200, 20)); // the scrim
+      await tester.pump();
+      // Dismissed but still mounted: a pop now would take the editor.
+      final sheet = find.byType(BottomSheet);
+      expect(sheet, findsOneWidget);
+      expect(ModalRoute.of(tester.element(sheet))!.isCurrent, isFalse);
+      e.letGo();
+      await expectSheetClosed(e);
+      await e.close();
+    });
+
+    testWidgets('stays on done when the save after a feather change fails', (
+      tester,
+    ) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+        skip: 1,
+        failure: broken,
+      );
+      await runToDone(e);
+      final first = e.mask;
+      expect(first, isNotNull);
+      await e.tap(feather);
+      await e.untilHeld();
+      e.letGo();
+      await settle(e);
+      expect(e.toasts, [en.bgRemovalFailed]);
+      expect(feather, findsOneWidget);
+      expect(e.mask, first);
+      expect(spinner, findsNothing);
+      await e.close();
+    });
+
+    testWidgets('closes when its photo is deleted before a feather change', (
+      tester,
+    ) async {
+      final e = await _Editor.mount(tester, alpha, newPhoto: newPhoto);
+      await runToDone(e);
+      e.controller.removeLayer('l_1');
+      await e.tester.pump();
+      await e.tap(feather);
+      await expectSheetClosed(e);
+      await e.close();
+    });
+
+    testWidgets('a feather save that fails once another project is open says '
+        'nothing', (tester) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+        skip: 1,
+        failure: broken,
+      );
+      await runToDone(e);
+      await e.tap(feather);
+      await e.untilHeld();
+      await e.tap(find.widgetWithText(FilledButton, en.applyToLayer));
+      expect(find.byType(BottomSheet), findsNothing);
+      final other = beta();
+      e.controller.loadProject(other);
+      await tester.pump();
+      e.letGo();
+      await e.rounds(10);
+      expect(e.toasts, isEmpty);
+      expect(e.open, other);
+      expect(spinner, findsNothing);
+      await tester.pump(_pastSaveDelay);
+      expect(e.savedIds, isNot(contains('beta')));
+      await e.close();
+    });
+  });
 }
 
 /// Past the 800 ms autosave debounce.
@@ -617,10 +786,13 @@ enum _Step {
 /// Holds the work that reaches [at] until [open] is completed, and then ends
 /// it with [failure] if there is one.
 class _Gate {
-  _Gate(this.at, this.failure);
+  _Gate(this.at, this.failure, {this.skip = 0});
 
   final _Step? at;
   final Object? failure;
+
+  /// Passes of [at] that still go through before one is held.
+  int skip;
   final Completer<void> open = Completer();
   bool reached = false;
 
@@ -630,6 +802,10 @@ class _Gate {
   Future<void> pass(_Step step) async {
     if (step == broken) throw const FileSystemException('broken');
     if (step != at) return;
+    if (skip > 0) {
+      skip--;
+      return;
+    }
     reached = true;
     await open.future;
     if (failure case final error?) throw error;
@@ -659,12 +835,13 @@ class _Editor {
     required String newPhoto,
     _Step? at,
     Object? failure,
+    int skip = 0,
   }) async {
     setSurface(tester, const Size(412, 915));
     ProjectCanvas.existsCache.clear();
     final dir = Directory.systemTemp.createTempSync('chromis_late_editor');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final gate = _Gate(at, failure);
+    final gate = _Gate(at, failure, skip: skip);
     final masks = _Masks(gate, dir);
     final imports = _Imports(gate, dir, newPhoto);
     final container = ProviderContainer(
