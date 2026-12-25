@@ -185,6 +185,16 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
 - Frames (dead UI but live logic): `addFrame`/`deleteFrame`(≥1)/`duplicateFrame`/
   `reorderFrame`/`selectFrame` bounds.
 - `isMaskReferenced` (live project OR any undo/redo snapshot).
+- **`late_result_test.dart`** - the real `EditorScreen` with its slow steps held
+  (mask save, engines, image import, resampler): an erase stroke, a cut-out from
+  the panel and from the dismissed sheet, Remove object erasing and filling,
+  Flatten, Resize image, and a photo from the gallery, the clipboard and into a
+  grid cell. Each lands when nothing else was opened. Each is dropped without a
+  toast when another project with the same layer ids was loaded meanwhile: that
+  project is unchanged and not saved, and the old one keeps its mask file. Failed
+  work says nothing there either; work asked for after a load lands; a dropped
+  stroke does not come back when its project is opened again; a layer deleted
+  under its cut-out gives one toast (#103).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:

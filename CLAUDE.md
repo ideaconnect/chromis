@@ -975,6 +975,19 @@ disk leaves the previous file rather than a truncated one. Both the project
 manifests and `settings.json` use it - `settings.json` reads back as `{}` on any
 error, and `{}` means "Pro was never bought".
 
+**A result that is ready after an `await` belongs to the document that was open
+when the user asked for it.** Another project can be loaded under a mounted
+editor, and layer ids repeat between projects (`l_<n>`), so `mounted` and
+`hasLayer` both say yes while a late stroke, cut-out, fill, merge, resize or
+import goes to the other project's photo, and autosave writes it to disk (#103).
+So the editor's async work reads `_openLoad` (`EditorState.loadId`) when the
+user asks - before the first `await`, and before it waits in a queue - and asks
+`_stillOpen` before it applies anything, before `_maskGc.supersede`, and before
+it toasts. Only the `finally` blocks go by `mounted`, because the busy overlay
+has to come down either way. One id per screen is not enough: a project can be
+loaded into the mounted editor and worked on there.
+`test/editor/late_result_test.dart` holds all of it.
+
 Three GC rules that are easy to break:
 
 - **A duplicated project owns its masks.** Photos (`img_*`) are shared and
