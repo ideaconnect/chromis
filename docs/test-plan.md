@@ -194,7 +194,9 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   project is unchanged and not saved, and the old one keeps its mask file. Failed
   work says nothing there either; work asked for after a load lands; a dropped
   stroke does not come back when its project is opened again; a layer deleted
-  under its cut-out gives one toast (#103).
+  under its cut-out gives one toast (#103). The AI Cut sheet left open over a
+  failed save or engine says so and offers the cut-out again, or stays on done
+  after a feather change; over a deleted layer it closes (#106).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:
