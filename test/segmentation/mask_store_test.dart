@@ -117,6 +117,37 @@ void main() {
       expect(c.pending, isEmpty);
     });
 
+    test('forget empties the queue and deletes nothing', () async {
+      final c = SupersededMaskCollector(store);
+      final a = touch('a.png');
+      c.supersede(a.path, 'cur');
+
+      c.forget();
+      expect(c.pending, isEmpty);
+      await c.collect((_) => false);
+      expect(a.existsSync(), isTrue);
+
+      // Only what was queued is forgotten; the collector goes on working.
+      c.supersede(a.path, 'cur');
+      await c.collect((_) => false);
+      expect(a.existsSync(), isFalse);
+    });
+
+    test('forget also stops a collect that is still deleting', () async {
+      final c = SupersededMaskCollector(store);
+      final a = touch('a.png');
+      final b = touch('b.png');
+      c.supersede(a.path, 'cur');
+      c.supersede(b.path, 'cur');
+
+      final collecting = c.collect((_) => false); // waits for a's delete
+      c.forget();
+      await collecting;
+      expect(a.existsSync(), isFalse);
+      expect(b.existsSync(), isTrue);
+      expect(c.pending, isEmpty);
+    });
+
     test(
       'collect on an empty queue is a no-op (predicate never called)',
       () async {

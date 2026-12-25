@@ -22,3 +22,11 @@ Feature: Home screen and navigation menu
     And I tap {'About'}
     Then I see {'The great work we build on'}
     And no unhandled error occurred
+
+  Scenario: The menu starts a new project
+    Given the app is freshly launched
+    When I open the menu
+    And I tap {'New project'} in the menu
+    And I tap {'Create'}
+    Then the editor is shown
+    And no unhandled error occurred

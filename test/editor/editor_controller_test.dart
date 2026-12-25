@@ -558,6 +558,43 @@ void main() {
     });
 
     test(
+      'every load changes loadId and is heard, also of an equal project',
+      () {
+        final (:container, :controller) = open();
+        final heard = [read(container).loadId];
+        container.listen(
+          editorControllerProvider,
+          (_, next) => heard.add(next.loadId),
+        );
+        controller.loadProject(framesSeed(['a']));
+        controller.loadProject(defaultSeed());
+        controller.loadProject(defaultSeed());
+        expect(heard, hasLength(4));
+        expect(heard.toSet(), hasLength(4));
+      },
+    );
+
+    test('nothing but a load changes loadId', () {
+      final (:container, :controller) = open(framesSeed(['a', 'b']));
+      final loaded = read(container).loadId;
+      final steps = <String, void Function()>{
+        'edit': controller.addTextLayer,
+        'undo': controller.undo,
+        'redo': controller.redo,
+        'setTool': () => controller.setTool(EditorTool.text),
+        'selectLayer': () =>
+            controller.selectLayer(read(container).layers.single.id),
+        'selectFrame': () => controller.selectFrame(1),
+      };
+      for (final MapEntry(key: name, value: step) in steps.entries) {
+        final before = read(container);
+        step();
+        expect(read(container), isNot(before), reason: '$name did something');
+        expect(read(container).loadId, loaded, reason: name);
+      }
+    });
+
+    test(
       'bumps the id sequence past loaded ids so new layers never collide',
       () {
         final seed = Project(

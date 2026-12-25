@@ -173,11 +173,22 @@ class SupersededMaskCollector {
   Future<void> collect(bool Function(String path) isReferenced) async {
     if (_pending.isEmpty) return;
     for (final path in _pending.toList()) {
+      if (!_pending.contains(path)) continue; // [forget] ran during the await
       if (isReferenced(path)) continue;
       await _store.deleteMask(path);
       _pending.remove(path);
     }
   }
+
+  /// Empties the queue without deleting anything, also under a [collect] that
+  /// is still running.
+  ///
+  /// For when another document is loaded: `isReferenced` answers for the open
+  /// document, so it would call every path queued from the previous one
+  /// unreachable, also a mask that project still uses on disk. What no project
+  /// uses is left to [ProjectRepository.sweepOrphanAssets] at the next cold
+  /// launch.
+  void forget() => _pending.clear();
 }
 
 final maskStoreProvider = Provider<MaskStore>((ref) => MaskStore());
