@@ -138,9 +138,13 @@ class AppDrawer extends ConsumerWidget {
                   _DrawerItem(
                     icon: Icons.grid_view_rounded,
                     label: l10n.allProjects,
+                    // `go`, not `push`: the project list must never lie on top
+                    // of a mounted editor. That editor saves the document the
+                    // list opens, renames or deletes, and deleting any project
+                    // sweeps files its undo history still needs (#98).
                     onTap: () {
                       Navigator.of(context).pop();
-                      context.pushNamed(Routes.allProjects);
+                      context.goNamed(Routes.allProjects);
                     },
                   ),
                   _DrawerItem(

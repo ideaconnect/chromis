@@ -993,6 +993,22 @@ Three GC rules that are easy to break:
   manifest still used (#99). A load (`EditorState.loadId` changed) therefore
   makes the collector `forget()` its queue; the orphan sweep reclaims the rest.
 
+**Home and All projects never lie on top of a mounted editor** (#98). There is
+one shared document, and a covered editor still saves it. A project opened from
+the list was then written by two editors, a rename was undone by the next
+autosave, a deleted project came back with it, and deleting any project ran
+`sweepOrphanAssets` against files the open undo history still needed. So
+`allProjects` is a route under Home, and a menu entry that leads to either uses
+`goNamed`, never `pushNamed`. Back from All projects is Home, not the editor.
+
+The list on those screens is refreshed only when an editor is disposed, which is
+after the transition out of it, so **a tile's `Project` can be the one from
+before the session**. Open a project through `openProject`
+(`features/home/project_open.dart`), which reads the file. That read is only
+right because the editor starts its last write before anyone can tap a tile (on
+the pop and when the menu opens), and because `ProjectRepository` queues the
+writes of one project and lets `load` and `delete` wait for them.
+
 ### Ads and consent
 
 Nothing may request an ad before UMP has answered. `AdsService.consentSettled`

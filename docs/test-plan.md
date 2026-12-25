@@ -193,17 +193,32 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   `duplicate` (fresh ids, `<name> copy`, shared asset paths), `delete`,
   `sweepOrphanAssets(Duration.zero)` (deletes only unreferenced `img_*`/`mask_*`;
   aborts if any manifest unparseable / `.corrupt` present; young files kept).
+  While a write of the same project is in flight (#98): a second save waits and
+  wins, `load` returns what is being written, `delete` leaves nothing behind, and
+  a save that fails tells its caller without failing the one behind it.
 - **`load_is_not_an_edit_test.dart`** - the real `EditorScreen` with a recording
   repository, already mounted when a project is loaded: loading another project
   saves nothing and the next edit is saved; the same for a project equal to the
   open one.
+- **`reopen_project_test.dart`** - leaving the editor and opening a project again
+  right away (#98), through the real router and a real repository on a temp dir.
+  Menu, All projects, the open project's tile: the session is there, one more
+  edit is saved on top of it, no editor stays mounted under the list, and one
+  Back is Home, also after a second round; an edit made right before the menu
+  opened is there. Back, then the Home tile 60 to 450 ms later: the same, also
+  with an edit still unsaved at Back. While the file is read, a second tap opens
+  no second editor and Back cancels the opening; a missing or cut-off file opens
+  the listed copy. With a write held: a new project appears on Home once it
+  lands, an edit made during it is not lost at Back, and a drag starts no second
+  write before it pauses.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
   editor on a new project and saves nothing. From the editor it replaces that
   editor (one Back is Home) and the new project's first edit is saved once; the
-  previous project's last edit, still pending after a failed save, reaches the
-  repository, and a mask file it shares between two layers stays on disk after an
-  erase stroke on one of them (a real stroke on real PNGs).
+  previous project's last edit, still pending after two failed saves (the
+  debounce's and the one opening the menu starts), reaches the repository, and a
+  mask file it shares between two layers stays on disk after an erase stroke on
+  one of them (a real stroke on real PNGs).
 - **`settings_store_test.dart`** - `SettingsStore(baseDir: tmp)`: onboardingSeen
   default false→persist true; segmentationModelId null→persist; proEntitled;
   corrupt `settings.json` → treated as `{}` (never throws).

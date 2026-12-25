@@ -2,19 +2,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../app/router.dart';
 import '../../core/models/project.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/name_prompt.dart';
 import '../../core/widgets/responsive_center.dart';
 import '../../l10n/app_localizations.dart';
-import '../editor/state/editor_controller.dart';
 import 'project_delete.dart';
+import 'project_open.dart';
 import 'project_repository.dart';
 import 'widgets/project_tile.dart';
 
-/// Browse and search every saved project, reached from the Home "See all".
+/// Browse and search every saved project, reached from the Home "See all" and
+/// from the side menu.
 /// Filters by name live as you type.
 class AllProjectsScreen extends ConsumerStatefulWidget {
   const AllProjectsScreen({super.key});
@@ -37,11 +37,6 @@ class _AllProjectsScreenState extends ConsumerState<AllProjectsScreen> {
   static bool _matches(Project p, String q) {
     if (q.isEmpty) return true;
     return p.name.toLowerCase().contains(q.toLowerCase());
-  }
-
-  void _openProject(Project p) {
-    ref.read(editorControllerProvider.notifier).loadProject(p);
-    context.pushNamed(Routes.editor);
   }
 
   /// Confirms and deletes the project.
@@ -137,7 +132,7 @@ class _AllProjectsScreenState extends ConsumerState<AllProjectsScreen> {
                           ProjectTile(
                             project: p,
                             radius: tokens.radiusCard,
-                            onTap: () => _openProject(p),
+                            onTap: () => openProject(context, ref, p),
                             onRename: () => _renameProject(p),
                             onDuplicate: () => _duplicateProject(p.id),
                             onDelete: () => _deleteProject(p),

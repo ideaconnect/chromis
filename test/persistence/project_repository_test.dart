@@ -14,7 +14,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// un-quarantined once they parse again), a duplicate re-ids the document while
 /// sharing its photos but OWNING its masks, and the orphan sweep only reclaims
 /// unreferenced assets - reading quarantined manifests rather than giving up on
-/// them. All paths use a per-test temp dir, dart:io only.
+/// them. Writes of one project queue, and a load or a delete waits for them. All
+/// paths use a per-test temp dir, dart:io only.
 void main() {
   // Layers construct dart:ui values (Color/Offset/Rect) as defaults.
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -499,5 +500,84 @@ void main() {
     expect(listed.map((p) => p.id), contains('recovered'));
     expect(File('${dir.path}/recovered.json').existsSync(), isTrue);
     expect(File('${dir.path}/recovered.json.corrupt').existsSync(), isFalse);
+  });
+
+  group('while a write of the same project is in flight', () {
+    test('a second save waits for it, and the later one wins', () async {
+      final base = freshTemp();
+      final repo = ProjectRepository(baseDir: base);
+
+      // Both write `p.json.tmp`: overlapping, one renamed it away from under
+      // the other.
+      await Future.wait([
+        repo.save(buildProject(id: 'p', name: 'first')),
+        repo.save(buildProject(id: 'p', name: 'second')),
+      ]);
+
+      expect((await repo.load('p'))?.name, 'second');
+      expect(
+        projectsDirOf(base).listSync().map((e) => e.uri.pathSegments.last),
+        ['p.json'],
+      );
+    });
+
+    test('load() returns what it writes', () async {
+      final repo = ProjectRepository(baseDir: freshTemp());
+      await repo.save(buildProject(id: 'p', name: 'old'));
+
+      final write = repo.save(buildProject(id: 'p', name: 'new'));
+      final loaded = await repo.load('p');
+      await write;
+
+      expect(loaded?.name, 'new');
+    });
+
+    test(
+      'a save that fails tells its caller, and the next one lands',
+      () async {
+        final repo = ProjectRepository(baseDir: freshTemp());
+        final unwritable = buildProject(
+          id: 'p',
+          frames: const [
+            Frame(
+              id: 'p_f0',
+              layers: [
+                TextLayer(
+                  id: 'p_l0',
+                  name: 'Caption',
+                  text: 'Hi',
+                  fontFamily: 'Manrope',
+                  // JSON has no NaN.
+                  transform: LayerTransform(position: Offset(double.nan, 0)),
+                ),
+              ],
+            ),
+          ],
+        );
+
+        final failed = expectLater(
+          repo.save(unwritable),
+          throwsA(isA<JsonUnsupportedObjectError>()),
+        );
+        await repo.save(buildProject(id: 'p', name: 'good'));
+        await failed;
+
+        expect((await repo.load('p'))?.name, 'good');
+      },
+    );
+
+    test('delete() waits for it, so the project stays deleted', () async {
+      final base = freshTemp();
+      final repo = ProjectRepository(baseDir: base);
+      await repo.save(buildProject(id: 'p', name: 'old'));
+
+      await Future.wait([
+        repo.save(buildProject(id: 'p', name: 'new')),
+        repo.delete('p'),
+      ]);
+
+      expect(await repo.load('p'), isNull);
+      expect(projectsDirOf(base).listSync(), isEmpty);
+    });
   });
 }

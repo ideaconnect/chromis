@@ -28,6 +28,7 @@ import '../editor/widgets/canvas_size_sheet.dart';
 import '../go_pro/iap.dart';
 import '../grid/widgets/grid_setup_sheet.dart';
 import 'project_delete.dart';
+import 'project_open.dart';
 import 'project_repository.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/new_project_sheet.dart';
@@ -161,11 +162,6 @@ class HomeScreen extends ConsumerWidget {
     // mounted, so nothing would have saved it if the user simply went back.
     await _persist(ref);
     if (context.mounted) unawaited(context.pushNamed(Routes.editor));
-  }
-
-  void _openProject(BuildContext context, WidgetRef ref, Project p) {
-    ref.read(editorControllerProvider.notifier).loadProject(p);
-    context.pushNamed(Routes.editor);
   }
 
   Future<void> _deleteProject(
@@ -337,7 +333,7 @@ class HomeScreen extends ConsumerWidget {
                             ProjectTile(
                               project: p,
                               radius: tokens.radiusCard,
-                              onTap: () => _openProject(context, ref, p),
+                              onTap: () => openProject(context, ref, p),
                               onRename: () => _renameProject(context, ref, p),
                               onDuplicate: () =>
                                   _duplicateProject(context, ref, p),
