@@ -521,7 +521,7 @@ void main() {
     await e.close();
   });
 
-  // Loading a copy of the project is how a dropped result could still get
+  // Opening the same project again is how a dropped result could still get
   // through: same layer id, same photo file, no mask - to the editor's working
   // mask that is the layer it was painting on.
   for (final (name, at, ask)
@@ -529,24 +529,24 @@ void main() {
         ('stroke', _Step.maskSave, (e) => erase(e, y: 0.2)),
         ('removal', _Step.maskSave, (e) => removeObject(e, fill: false)),
       ]) {
-    testWidgets('a dropped $name does not come back with the next stroke on a '
-        'copy of the project', (tester) async {
+    testWidgets('a dropped $name does not come back with the next stroke once '
+        'its project is opened again', (tester) async {
       final e = await _Editor.mount(tester, alpha, newPhoto: newPhoto, at: at);
       await ask(e);
       await e.untilHeld();
-      e.controller.loadProject(project('copy', [photo(alphaPhoto)]));
+      e.controller.loadProject(e.loaded);
       await tester.pump();
       e.letGo();
       await e.rounds(5);
       expect(e.mask, isNull);
 
       await erase(e, y: 0.8);
-      await e.until(() => e.mask != null, 'the stroke on the copy to land');
+      await e.until(() => e.mask != null, 'the next stroke to land');
       final mask = await tester.runAsync(() => e.masks.load(e.mask!));
       int rowMin(double y) => [
         for (var x = 0; x < 64; x++) mask!.at(x, (y * 64).floor()),
       ].reduce((a, b) => a < b ? a : b);
-      expect(rowMin(0.8), lessThan(16), reason: 'the stroke on the copy');
+      expect(rowMin(0.8), lessThan(16), reason: 'the next stroke');
       expect(rowMin(0.2), 255, reason: 'the dropped stroke');
       expect(rowMin(0.5), 255, reason: 'the dropped removal');
       await e.close();

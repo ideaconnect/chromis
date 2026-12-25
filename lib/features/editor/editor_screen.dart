@@ -3342,8 +3342,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // for reclamation once it drops out of history.
       _maskGc.supersede(layer.maskPath, path);
       // Only now, with its path: kept under the old one, a stroke that was
-      // dropped above would come back with the next stroke on a copy of this
-      // project, which has the same layer id and photo.
+      // dropped above would come back with the next stroke once this project
+      // is open again here - same layer id, photo and mask.
       _workingMask = painted;
       _workingMaskPath = path;
       _controller.setImageMask(layer.id, path);

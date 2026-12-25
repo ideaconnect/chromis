@@ -192,8 +192,9 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   grid cell. Each lands when nothing else was opened. Each is dropped without a
   toast when another project with the same layer ids was loaded meanwhile: that
   project is unchanged and not saved, and the old one keeps its mask file. Failed
-  work says nothing there either; work asked for after a load lands; a layer
-  deleted under its cut-out gives one toast (#103).
+  work says nothing there either; work asked for after a load lands; a dropped
+  stroke does not come back when its project is opened again; a layer deleted
+  under its cut-out gives one toast (#103).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:
