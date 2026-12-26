@@ -221,7 +221,8 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   with an edit still unsaved at Back. While the file is read, a second tap opens
   no second editor and Back cancels the opening; a missing or cut-off file opens
   the listed copy. With a write held: a new project appears on Home once it
-  lands, an edit made during it is not lost at Back, and a drag starts no second
+  lands, an edit made during it is not lost at Back and is saved after the next
+  pause when the user stays in the editor (#107), and a drag starts no second
   write before it pauses.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
