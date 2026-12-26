@@ -11,6 +11,7 @@ import 'package:chromis/core/models/project.dart';
 import 'package:chromis/core/rendering/resample.dart';
 import 'package:chromis/core/settings/settings_store.dart';
 import 'package:chromis/core/theme/app_theme.dart';
+import 'package:chromis/core/widgets/gradient_button.dart';
 import 'package:chromis/core/widgets/pill_chip.dart';
 import 'package:chromis/features/editor/editor_screen.dart';
 import 'package:chromis/features/editor/image_resize.dart';
@@ -802,7 +803,8 @@ void main() {
         ..setTool(EditorTool.cutout)
         ..selectLayer('l_1');
       await tester.pump();
-      expect(find.text(en.working), findsOneWidget, reason: 'the button');
+      final button = find.widgetWithText(GradientButton, en.working);
+      expect(tester.widget<GradientButton>(button).busy, isTrue);
 
       await erase(e, y: 0.3);
       e.letGo();
