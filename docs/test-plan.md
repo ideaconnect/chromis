@@ -199,7 +199,11 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   after a feather change; over a deleted layer it closes (#106).
   Of the cut-outs and feather changes asked for on one photo the newest stays,
   whichever is ready last, and a mask that was replaced is deleted once undo
-  cannot reach it (#108).
+  cannot reach it (#108). While a cut-out or a feather change of a closed AI
+  Cut sheet runs, the canvas is covered and the panel's button is busy, so a
+  stroke tried then does nothing. Resize image waits for every cut-out in
+  flight, and none starts while a photo is resized or an object is removed or
+  filled (#111).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:
