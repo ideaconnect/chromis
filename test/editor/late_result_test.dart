@@ -781,12 +781,19 @@ void main() {
         );
       }
 
-      /// [mask] is on the photo, nothing was said and the sheet is on done.
-      void expectKept(_Editor e, String? mask) {
-        expect(e.mask, mask);
-        expect(e.toasts, isEmpty);
+      /// The sheet is still there, on done. A popped one stays mounted while it
+      /// slides out, so that has to have had its time.
+      Future<void> expectOnDone(_Editor e) async {
+        await e.tester.pump(const Duration(seconds: 1));
         expect(feather, findsOneWidget);
         expect(spinner, findsNothing);
+      }
+
+      /// [mask] is on the photo, nothing was said and the sheet is on done.
+      Future<void> expectKept(_Editor e, String? mask) async {
+        expect(e.mask, mask);
+        expect(e.toasts, isEmpty);
+        await expectOnDone(e);
       }
 
       /// The sheet on done, with the mask of every feather change held.
@@ -812,7 +819,7 @@ void main() {
         e.gate.held[0].complete();
         await e.until(() => e.masks.saved.length == 3, 'the first to be saved');
         await e.rounds(rounds + 10);
-        expectKept(e, second);
+        await expectKept(e, second);
       }
 
       testWidgets('the second feather change stays', (tester) async {
@@ -852,7 +859,7 @@ void main() {
         await settle(e);
         await land(e, e.gate.held[0]);
         expect(e.toasts, [en.bgRemovalFailed]);
-        expect(feather, findsOneWidget);
+        await expectOnDone(e);
         await e.close();
       });
 
@@ -864,7 +871,7 @@ void main() {
         final second = e.mask;
         e.gate.held[0].completeError(broken);
         await e.rounds(2 * rounds + 10);
-        expectKept(e, second);
+        await expectKept(e, second);
         await e.close();
       });
 
@@ -889,7 +896,7 @@ void main() {
               ? e.gate.held[0].complete()
               : e.gate.held[0].completeError(failure);
           await e.rounds(2 * rounds + 10);
-          expectKept(e, second);
+          await expectKept(e, second);
           await e.close();
         });
       }
@@ -912,7 +919,7 @@ void main() {
         await land(e, e.gate.held[0]);
         expect(e.maskOf('l_2'), other);
         expect(e.toasts, isEmpty);
-        expect(feather, findsOneWidget);
+        await expectOnDone(e);
         await e.close();
       });
 
