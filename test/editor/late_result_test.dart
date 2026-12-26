@@ -133,8 +133,8 @@ void main() {
   }
 
   /// Opens the AI Cut sheet on the photo and runs it.
-  Future<void> runSheet(_Editor e) async {
-    e.controller.selectLayer('l_1');
+  Future<void> runSheet(_Editor e, {String id = 'l_1'}) async {
+    e.controller.selectLayer(id);
     await e.tester.pump();
     await e.tap(find.text(en.aiCut));
     await e.tap(find.widgetWithText(FilledButton, en.removeBackground));
@@ -752,6 +752,194 @@ void main() {
       expect(e.savedIds, isNot(contains('beta')));
       await e.close();
     });
+
+    // Cut-outs of one photo are not ready in the order they were asked for, and
+    // the one asked for last stays (#108). "First" and "second" are in the
+    // order of asking.
+    group('with two cut-outs asked for:', () {
+      /// Asks for a cut-out and waits until it is held, so that the gate holds
+      /// them in the order of asking.
+      Future<void> askHeld(_Editor e, Future<void> Function() ask) async {
+        final held = e.gate.held.length;
+        await ask();
+        await e.until(
+          () => e.gate.held.length > held,
+          'the cut-out to be held',
+        );
+      }
+
+      /// Lets [pass] go and waits for its mask to be on the layer [id].
+      /// Answers how many rounds that took.
+      Future<int> land(_Editor e, Completer<void> pass, {String id = 'l_1'}) {
+        final saved = e.masks.saved.length;
+        pass.complete();
+        return e.until(
+          () =>
+              e.masks.saved.length > saved &&
+              e.maskOf(id) == e.masks.saved.last,
+          'the mask to land',
+        );
+      }
+
+      /// [mask] is on the photo, nothing was said and the sheet is on done.
+      void expectKept(_Editor e, String? mask) {
+        expect(e.mask, mask);
+        expect(e.toasts, isEmpty);
+        expect(feather, findsOneWidget);
+        expect(spinner, findsNothing);
+      }
+
+      /// The sheet on done, with the mask of every feather change held.
+      Future<_Editor> twoFeathersHeld(WidgetTester tester) async {
+        final e = await _Editor.mount(
+          tester,
+          alpha,
+          newPhoto: newPhoto,
+          at: _Step.maskSave,
+          skip: 1,
+        );
+        await runToDone(e);
+        await askHeld(e, () => e.tap(feather));
+        await askHeld(e, () => e.tap(feather));
+        return e;
+      }
+
+      /// Lets the first go once the second is on the photo, and waits for its
+      /// mask to be saved too.
+      Future<void> firstReadyLast(_Editor e) async {
+        final rounds = await land(e, e.gate.held[1]);
+        final second = e.mask;
+        e.gate.held[0].complete();
+        await e.until(() => e.masks.saved.length == 3, 'the first to be saved');
+        await e.rounds(rounds + 10);
+        expectKept(e, second);
+      }
+
+      testWidgets('the second feather change stays', (tester) async {
+        final e = await twoFeathersHeld(tester);
+        await firstReadyLast(e);
+        await e.close();
+      });
+
+      testWidgets('a new run stays over the feather change before it', (
+        tester,
+      ) async {
+        final e = await _Editor.mount(
+          tester,
+          alpha,
+          newPhoto: newPhoto,
+          at: _Step.maskSave,
+          skip: 1,
+        );
+        await runToDone(e);
+        await askHeld(e, () => e.tap(feather));
+        await askHeld(e, () async {
+          await e.tap(
+            find.descendant(
+              of: find.byType(BottomSheet),
+              matching: find.byIcon(Icons.refresh),
+            ),
+          );
+          await e.tap(find.widgetWithText(FilledButton, en.removeBackground));
+        });
+        await firstReadyLast(e);
+        await e.close();
+      });
+
+      testWidgets('the first lands when the second fails', (tester) async {
+        final e = await twoFeathersHeld(tester);
+        e.gate.held[1].completeError(StateError('held'));
+        await settle(e);
+        await land(e, e.gate.held[0]);
+        expect(e.toasts, [en.bgRemovalFailed]);
+        expect(feather, findsOneWidget);
+        await e.close();
+      });
+
+      testWidgets('the first says nothing when it fails after the second', (
+        tester,
+      ) async {
+        final e = await twoFeathersHeld(tester);
+        final rounds = await land(e, e.gate.held[1]);
+        final second = e.mask;
+        e.gate.held[0].completeError(broken);
+        await e.rounds(2 * rounds + 10);
+        expectKept(e, second);
+        await e.close();
+      });
+
+      for (final (name, failure) in <(String, Object?)>[
+        ('lands', null),
+        ('fails', broken),
+        ('finds no engine', noEngine),
+      ]) {
+        testWidgets('a run of a dismissed sheet that $name after the next '
+            'sheet\'s run changes nothing', (tester) async {
+          final e = await _Editor.mount(
+            tester,
+            alpha,
+            newPhoto: newPhoto,
+            at: _Step.cutOut,
+          );
+          await cutOutFromSheet(e);
+          await askHeld(e, () => runSheet(e));
+          final rounds = await land(e, e.gate.held[1]);
+          final second = e.mask;
+          failure == null
+              ? e.gate.held[0].complete()
+              : e.gate.held[0].completeError(failure);
+          await e.rounds(2 * rounds + 10);
+          expectKept(e, second);
+          await e.close();
+        });
+      }
+
+      testWidgets('on two photos both land', (tester) async {
+        final e = await _Editor.mount(
+          tester,
+          (_) =>
+              project('alpha', [photo(alphaPhoto), photo(newPhoto, id: 'l_2')]),
+          newPhoto: newPhoto,
+          at: _Step.maskSave,
+          skip: 1,
+        );
+        await runToDone(e);
+        await askHeld(e, () => e.tap(feather));
+        await e.tap(find.widgetWithText(FilledButton, en.applyToLayer));
+        await askHeld(e, () => runSheet(e, id: 'l_2'));
+        await land(e, e.gate.held[1], id: 'l_2');
+        final other = e.maskOf('l_2');
+        await land(e, e.gate.held[0]);
+        expect(e.maskOf('l_2'), other);
+        expect(e.toasts, isEmpty);
+        expect(feather, findsOneWidget);
+        await e.close();
+      });
+
+      testWidgets('a mask that was replaced is deleted once undo cannot '
+          'reach it', (tester) async {
+        final e = await _Editor.mount(tester, alpha, newPhoto: newPhoto);
+        await runToDone(e);
+        for (final saved in [2, 3]) {
+          await e.tap(feather);
+          await e.until(
+            () => e.masks.saved.length == saved && e.mask == e.masks.saved.last,
+            'the feather change to land',
+          );
+        }
+        // More edits than the undo history keeps.
+        for (var i = 0; i < 60; i++) {
+          e.controller.rename('Alpha $i');
+        }
+        await e.rounds(10);
+        expect(
+          [for (final path in e.masks.saved) File(path).existsSync()],
+          [false, false, true],
+        );
+        await tester.pump(_pastSaveDelay);
+        await e.close();
+      });
+    });
   });
 }
 
@@ -783,8 +971,8 @@ enum _Step {
   paste,
 }
 
-/// Holds the work that reaches [at] until [open] is completed, and then ends
-/// it with [failure] if there is one.
+/// Holds the work that reaches [at] until [open] or its own entry in [held]
+/// is completed, and then ends it with [failure] if there is one.
 class _Gate {
   _Gate(this.at, this.failure, {this.skip = 0});
 
@@ -795,6 +983,10 @@ class _Gate {
   int skip;
   final Completer<void> open = Completer();
   bool reached = false;
+
+  /// The passes held so far, in the order they came. One can be let go, or
+  /// failed, on its own.
+  final List<Completer<void>> held = [];
 
   /// A step that fails at once, on the way to [at].
   _Step? broken;
@@ -807,7 +999,9 @@ class _Gate {
       return;
     }
     reached = true;
-    await open.future;
+    final own = Completer<void>();
+    held.add(own);
+    await Future.any([open.future, own.future]);
     if (failure case final error?) throw error;
   }
 }
@@ -913,9 +1107,11 @@ class _Editor {
   Project get open => container.read(editorControllerProvider).project;
 
   /// The mask of the open project's `l_1`.
-  String? get mask => open.currentFrame.layers
+  String? get mask => maskOf('l_1');
+
+  String? maskOf(String id) => open.currentFrame.layers
       .whereType<ImageLayer>()
-      .where((l) => l.id == 'l_1')
+      .where((l) => l.id == id)
       .firstOrNull
       ?.maskPath;
 
