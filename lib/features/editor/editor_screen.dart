@@ -2804,15 +2804,30 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
+  /// Numbers what the AI Cut sheet is asked for: each run of an engine and
+  /// each feather change, in the order the user asked.
+  int _cutoutAsks = 0;
+
+  /// The number of the newest cut-out that has landed, per layer.
+  final Map<String, int> _cutoutLanded = {};
+
+  /// Whether the cut-out numbered [ask] may still change [layerId] or say
+  /// anything. They are not ready in the order they were asked for, and an
+  /// older one must not replace a newer one (#108).
+  bool _cutoutWanted(String layerId, int ask, int loadId) =>
+      _stillOpen(loadId) && ask >= (_cutoutLanded[layerId] ?? 0);
+
   /// Processes [mask] (keep-largest + [feather]) and applies it to [image] as
   /// its cut-out alpha. Re-callable from the done stage's feather slider.
   ///
   /// Answers whether it was applied: false when the layer is gone, which it
-  /// says itself, or when the document of [loadId] is no longer the open one.
+  /// says itself, when the document of [loadId] is no longer the open one, or
+  /// when a cut-out asked for after [ask] is already on the layer.
   Future<bool> _applyCutout(
     ImageLayer image,
     AlphaMask mask, {
     required int loadId,
+    required int ask,
     required bool keepLargest,
     required int feather,
   }) async {
@@ -2821,19 +2836,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       keepLargest: keepLargest,
       feather: feather,
     );
-    if (!_stillOpen(loadId)) return false;
+    if (!_cutoutWanted(image.id, ask, loadId)) return false;
     final path = await ref
         .read(maskStoreProvider)
         .save(processed, id: image.id);
-    if (!_stillOpen(loadId)) return false;
+    if (!_cutoutWanted(image.id, ask, loadId)) return false;
     // The layer can be deleted while this runs - nothing blocks the dock or
     // the Layers panel during a cut-out.
-    if (!_controller.hasLayer(image.id)) {
+    final layer = _controller.imageLayer(image.id);
+    if (layer == null) {
       _toast(_l10n.layerGoneCutoutDiscarded, ok: false);
       return false;
     }
-    _maskGc.supersede(image.maskPath, path);
+    _maskGc.supersede(layer.maskPath, path);
     _controller.setImageMask(image.id, path);
+    _cutoutLanded[image.id] = ask;
     return true;
   }
 
@@ -2889,6 +2906,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               }
               engineLabel = model.labelOf(_l10n);
               setSheet(() => stage = 'processing');
+              final ask = ++_cutoutAsks;
               try {
                 final result = await _segment(image);
                 // Deliberately not keyed on the sheet's `mounted`. The sheet
@@ -2896,7 +2914,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 // keying the apply on `sheetCtx.mounted` meant a reflexive
                 // back-press threw a finished cut-out away with no toast, no
                 // spinner and nothing on the canvas to show for the wait.
-                if (!_stillOpen(loadId)) return;
+                if (!_cutoutWanted(image.id, ask, loadId)) return;
                 if (result == null) {
                   if (sheetCtx.mounted) setSheet(() => stage = 'choose');
                   _toast(_l10n.bgRemovalUnavailable, ok: false);
@@ -2907,12 +2925,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   image,
                   raw!,
                   loadId: loadId,
+                  ask: ask,
                   keepLargest: autoRefine,
                   feather: feather.round(),
                 );
-                // Another project is open. That takes a dismissed sheet, so
-                // there is no stage left to change.
-                if (!_stillOpen(loadId)) return;
+                // Another project is open, or a newer cut-out is on the photo.
+                // Either takes a dismissed sheet, so there is no stage left to
+                // change.
+                if (!_cutoutWanted(image.id, ask, loadId)) return;
                 if (!applied) {
                   // The layer is gone, and _applyCutout has said so. A merge
                   // can replace it under an open sheet, which has nothing
@@ -2930,7 +2950,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               } catch (_) {
                 // As from the panel. Not only exceptions: a mask that cannot
                 // be encoded throws a StateError.
-                if (!_stillOpen(loadId)) return;
+                if (!_cutoutWanted(image.id, ask, loadId)) return;
                 if (sheetCtx.mounted) setSheet(() => stage = 'choose');
                 _toast(_l10n.bgRemovalFailed, ok: false);
               }
@@ -3020,20 +3040,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         label: feather.round().toString(),
                         onChanged: (v) => setSheet(() => feather = v),
                         onChangeEnd: (v) async {
+                          final ask = ++_cutoutAsks;
                           try {
                             final applied = await _applyCutout(
                               image,
                               raw!,
                               loadId: loadId,
+                              ask: ask,
                               keepLargest: autoRefine,
                               feather: v.round(),
                             );
                             // The photo can be merged away on "done" too.
-                            if (!applied && _stillOpen(loadId)) closeSheet();
+                            if (!applied &&
+                                _cutoutWanted(image.id, ask, loadId)) {
+                              closeSheet();
+                            }
                           } catch (_) {
                             // The slider keeps its value: a tap on the same
                             // spot calls this again, which is the retry.
-                            if (_stillOpen(loadId)) {
+                            if (_cutoutWanted(image.id, ask, loadId)) {
                               _toast(_l10n.bgRemovalFailed, ok: false);
                             }
                           }

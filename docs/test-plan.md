@@ -197,6 +197,9 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   under its cut-out gives one toast (#103). The AI Cut sheet left open over a
   failed save or engine says so and offers the cut-out again, or stays on done
   after a feather change; over a deleted layer it closes (#106).
+  Of the cut-outs and feather changes asked for on one photo the newest stays,
+  whichever is ready last, and a mask that was replaced is deleted once undo
+  cannot reach it (#108).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:

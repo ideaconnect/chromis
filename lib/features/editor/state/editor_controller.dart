@@ -1111,6 +1111,14 @@ class EditorController extends Notifier<EditorState> {
     (frame) => frame.layers.any((layer) => layer.id == id),
   );
 
+  /// The photo layer [id] as the live document has it now, in any frame, or
+  /// null when it has none.
+  ImageLayer? imageLayer(String id) => state.project.frames
+      .expand((frame) => frame.layers)
+      .whereType<ImageLayer>()
+      .where((layer) => layer.id == id)
+      .firstOrNull;
+
   /// True when [maskPath] is still reachable - referenced by the live document
   /// or by any undo/redo snapshot. A superseded mask PNG may be deleted only
   /// while this is false, so an undo/redo can never surface a missing mask
