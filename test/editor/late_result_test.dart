@@ -955,6 +955,27 @@ void main() {
         }
       }
 
+      // The engine's answer is not the last thing waited for: the mask is saved
+      // after it, and a newer cut-out can land meanwhile.
+      testWidgets('a run of the panel whose mask is saved after the next '
+          'sheet\'s run changes nothing', (tester) async {
+        final e = await _Editor.mount(
+          tester,
+          alpha,
+          newPhoto: newPhoto,
+          at: _Step.maskSave,
+        );
+        await askHeld(e, () => cutOutFromPanel(e));
+        await askHeld(e, () => runSheet(e));
+        final rounds = await land(e, e.gate.held[1]);
+        final second = e.mask;
+        e.gate.held[0].complete();
+        await e.until(() => e.masks.saved.length == 2, 'the first to be saved');
+        await e.rounds(rounds + 10);
+        await expectKept(e, second);
+        await e.close();
+      });
+
       testWidgets('on two photos both land', (tester) async {
         final e = await _Editor.mount(
           tester,
