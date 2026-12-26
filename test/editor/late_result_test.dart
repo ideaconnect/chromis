@@ -140,6 +140,25 @@ void main() {
     await e.tap(find.widgetWithText(FilledButton, en.removeBackground));
   }
 
+  /// Asks for a cut-out and waits until it is held, so that the gate holds them
+  /// in the order of asking.
+  Future<void> askHeld(_Editor e, Future<void> Function() ask) async {
+    final held = e.gate.held.length;
+    await ask();
+    await e.until(() => e.gate.held.length > held, 'the cut-out to be held');
+  }
+
+  /// Lets [pass] go and waits for its mask to be on the layer [id]. Answers how
+  /// many rounds that took.
+  Future<int> land(_Editor e, Completer<void> pass, {String id = 'l_1'}) {
+    final saved = e.masks.saved.length;
+    pass.complete();
+    return e.until(
+      () => e.masks.saved.length > saved && e.maskOf(id) == e.masks.saved.last,
+      'the mask to land',
+    );
+  }
+
   /// The AI Cut sheet, dismissed while its engine runs.
   Future<void> cutOutFromSheet(_Editor e) async {
     await runSheet(e);
@@ -353,6 +372,7 @@ void main() {
       at: _Step.cutOut,
       from: cutOutAlpha,
       ask: cutOutFromSheet,
+      busy: en.removingBackground,
       says: [en.backgroundRemovedWith(engineName)],
       failures: {broken: en.bgRemovalFailed, noEngine: en.bgRemovalUnavailable},
     );
@@ -362,6 +382,7 @@ void main() {
       at: _Step.maskSave,
       from: cutOutAlpha,
       ask: cutOutFromSheet,
+      busy: en.removingBackground,
       says: [en.backgroundRemovedWith(engineName)],
       failures: {broken: en.bgRemovalFailed},
     );
@@ -753,34 +774,60 @@ void main() {
       await e.close();
     });
 
+    // The brush is ready as soon as the sheet is gone, and a stroke made then
+    // would be painted on the mask the feather change is about to replace.
+    testWidgets('covers the canvas once closed over a feather change, so no '
+        'stroke is lost under it (#111)', (tester) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+        skip: 1,
+      );
+      final overlay = find.text(en.removingBackground);
+      await runToDone(e);
+      await askHeld(e, () => e.tap(feather));
+      expect(overlay, findsNothing, reason: 'the sheet shows its own work');
+
+      // One frame only: the sheet is still sliding out, and its scrim lets taps
+      // through already.
+      await tester.tap(find.widgetWithText(FilledButton, en.applyToLayer));
+      await tester.pump();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      expect(overlay, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 400));
+
+      e.controller
+        ..setTool(EditorTool.cutout)
+        ..selectLayer('l_1');
+      await tester.pump();
+      expect(find.text(en.working), findsOneWidget, reason: 'the button');
+
+      await erase(e, y: 0.3);
+      e.letGo();
+      await e.until(() => overlay.evaluate().isEmpty, 'the canvas to be free');
+      await erase(e, y: 0.7);
+      await e.until(
+        () => e.masks.saved.length == 3 && e.mask == e.masks.saved.last,
+        'the second stroke to land',
+      );
+
+      final mask = await tester.runAsync(() => e.masks.load(e.mask!));
+      // In the row nearest to the stroke, which is narrow, and well inside what
+      // the cut-out keeps: further right it is empty anyway.
+      int rowMin(double y) => [
+        for (var x = 8; x < 32; x++) mask!.at(x, (y * 64).round()),
+      ].reduce((a, b) => a < b ? a : b);
+      expect(rowMin(0.7), lessThan(16), reason: 'the stroke after the work');
+      expect(rowMin(0.3), 255, reason: 'the stroke tried under the overlay');
+      await e.close();
+    });
+
     // Cut-outs of one photo are not ready in the order they were asked for, and
     // the one asked for last stays (#108). "First" and "second" are in the
     // order of asking.
     group('with two cut-outs asked for:', () {
-      /// Asks for a cut-out and waits until it is held, so that the gate holds
-      /// them in the order of asking.
-      Future<void> askHeld(_Editor e, Future<void> Function() ask) async {
-        final held = e.gate.held.length;
-        await ask();
-        await e.until(
-          () => e.gate.held.length > held,
-          'the cut-out to be held',
-        );
-      }
-
-      /// Lets [pass] go and waits for its mask to be on the layer [id].
-      /// Answers how many rounds that took.
-      Future<int> land(_Editor e, Completer<void> pass, {String id = 'l_1'}) {
-        final saved = e.masks.saved.length;
-        pass.complete();
-        return e.until(
-          () =>
-              e.masks.saved.length > saved &&
-              e.maskOf(id) == e.masks.saved.last,
-          'the mask to land',
-        );
-      }
-
       /// The sheet is still there, on done. A popped one stays mounted while it
       /// slides out, so that has to have had its time.
       Future<void> expectOnDone(_Editor e) async {
@@ -875,30 +922,35 @@ void main() {
         await e.close();
       });
 
-      for (final (name, failure) in <(String, Object?)>[
-        ('lands', null),
-        ('fails', broken),
-        ('finds no engine', noEngine),
+      for (final (first, ask) in <(String, Future<void> Function(_Editor))>[
+        ('a dismissed sheet', cutOutFromSheet),
+        ('the panel', cutOutFromPanel),
       ]) {
-        testWidgets('a run of a dismissed sheet that $name after the next '
-            'sheet\'s run changes nothing', (tester) async {
-          final e = await _Editor.mount(
-            tester,
-            alpha,
-            newPhoto: newPhoto,
-            at: _Step.cutOut,
-          );
-          await cutOutFromSheet(e);
-          await askHeld(e, () => runSheet(e));
-          final rounds = await land(e, e.gate.held[1]);
-          final second = e.mask;
-          failure == null
-              ? e.gate.held[0].complete()
-              : e.gate.held[0].completeError(failure);
-          await e.rounds(2 * rounds + 10);
-          await expectKept(e, second);
-          await e.close();
-        });
+        for (final (name, failure) in <(String, Object?)>[
+          ('lands', null),
+          ('fails', broken),
+          ('finds no engine', noEngine),
+        ]) {
+          testWidgets('a run of $first that $name after the next sheet\'s run '
+              'changes nothing', (tester) async {
+            final e = await _Editor.mount(
+              tester,
+              alpha,
+              newPhoto: newPhoto,
+              at: _Step.cutOut,
+            );
+            await askHeld(e, () => ask(e));
+            await askHeld(e, () => runSheet(e));
+            final rounds = await land(e, e.gate.held[1]);
+            final second = e.mask;
+            failure == null
+                ? e.gate.held[0].complete()
+                : e.gate.held[0].completeError(failure);
+            await e.rounds(2 * rounds + 10);
+            await expectKept(e, second);
+            await e.close();
+          });
+        }
       }
 
       testWidgets('on two photos both land', (tester) async {
@@ -947,6 +999,137 @@ void main() {
         await e.close();
       });
     });
+  });
+
+  // The AI Cut sheet can be closed over its engine, and the cut-out goes on:
+  // Resize image waits for it as it does for the panel's (#111).
+  group('Resize image waits for a cut-out', () {
+    for (final (name, cutOut) in <(String, Future<void> Function(_Editor))>[
+      ('from the panel', (e) => askHeld(e, () => cutOutFromPanel(e))),
+      ('from a dismissed sheet', cutOutFromSheet),
+      (
+        'from a dismissed sheet, with a newer one on the photo',
+        (e) async {
+          await cutOutFromSheet(e);
+          await askHeld(e, () => cutOutFromSheet(e));
+          await land(e, e.gate.held[1]);
+        },
+      ),
+    ]) {
+      testWidgets(name, (tester) async {
+        // Nothing says that a resize is waiting, so it is given twice as long
+        // as one takes by itself.
+        var e = await _Editor.mount(tester, alpha, newPhoto: newPhoto);
+        await resize(e);
+        final rounds = await e.until(
+          () => e.open.canvasWidth == 540,
+          'a resize with nothing in its way',
+        );
+        await e.close();
+
+        e = await _Editor.mount(
+          tester,
+          alpha,
+          newPhoto: newPhoto,
+          at: _Step.cutOut,
+        );
+        await cutOut(e);
+        expect(find.text(en.removingBackground), findsOneWidget);
+        await resize(e);
+        await e.rounds(2 * rounds + 10);
+        expect(
+          e.open.canvasWidth,
+          1080,
+          reason: 'the cut-out is still running',
+        );
+
+        e.letGo();
+        await e.until(() => e.toasts.length == 2, 'the resize to follow');
+        expect(e.toasts, [
+          en.backgroundRemovedWith(engineName),
+          en.imageResizedTo(540, 540),
+        ]);
+        expect(e.open.canvasWidth, 540);
+        final layer = e.open.currentFrame.layers.single as ImageLayer;
+        final (photoSize, mask) = (await tester.runAsync(
+          () async => (
+            await MaskStore.decodeImageSize(layer.assetPath),
+            await e.masks.load(layer.maskPath!),
+          ),
+        ))!;
+        expect(Size(mask.width.toDouble(), mask.height.toDouble()), photoSize);
+        expect(photoSize, isNot(const Size(64, 64)));
+        await e.close();
+      });
+    }
+  });
+
+  // A cut-out asked for now would be made from pixels that are on their way
+  // out, or be undone by a removal that puts back the mask it started from
+  // (#111).
+  group('no cut-out starts while', () {
+    for (final (name, at, from, ask, busy, button)
+        in <
+          (
+            String,
+            _Step,
+            Project Function(Directory),
+            Future<void> Function(_Editor),
+            String,
+            String,
+          )
+        >[
+          (
+            'a photo is resized',
+            _Step.resample,
+            alpha,
+            resize,
+            en.resizingImage,
+            en.removeBackground,
+          ),
+          (
+            'an object is erased',
+            _Step.segmentAt,
+            alpha,
+            (e) => removeObject(e, fill: false),
+            en.findingObject,
+            en.removeBackground,
+          ),
+          (
+            'an object is filled',
+            _Step.fill,
+            cutOutAlpha,
+            (e) => removeObject(e, fill: true),
+            en.fillingBackground,
+            en.undoRemoval,
+          ),
+        ]) {
+      testWidgets(name, (tester) async {
+        final e = await _Editor.mount(tester, from, newPhoto: newPhoto, at: at);
+        await ask(e);
+        await e.untilHeld();
+
+        e.controller.selectLayer('l_1');
+        await tester.pump();
+        await e.tap(find.text(en.aiCut));
+        expect(find.byType(BottomSheet), findsNothing);
+
+        // The panel's button. Remove object left the panel on its own tab.
+        e.controller.setTool(EditorTool.cutout);
+        await tester.pump();
+        if (at != _Step.resample) await e.tap(find.text(en.background));
+        await e.tap(find.text(button));
+        expect(find.text(en.removingBackground), findsNothing);
+        expect(e.toasts, [busy]);
+        expect(e.open, e.loaded);
+
+        e.letGo();
+        await e.until(() => e.open != e.loaded, 'the work to land');
+        await e.tap(find.text(en.aiCut));
+        expect(find.byType(BottomSheet), findsOneWidget);
+        await e.close();
+      });
+    }
   });
 }
 

@@ -121,7 +121,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _eraseMode = true; // erase vs restore (M2)
   bool _softEdges = true;
   double _brushSize = kDefaultBrushSize;
-  bool _removingBg = false; // AI cut-out in progress
   bool _removeObjectMode = false; // tap-to-remove mode in the cutout tool (#83)
   // Fill (rebuild the background) vs Erase (cut to transparency) in
   // remove-object mode. Fill is the DEFAULT because it is what "remove object"
@@ -132,9 +131,36 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _samBusy = false; // MobileSAM object segmentation in progress (#86)
   bool _merging = false; // flatten / merge-down render in progress
   bool _resizing = false; // Resize image: photos being resampled
-  // Completes when the panel's background removal in flight has applied, so
-  // a Resize image can wait for it rather than swap the photo under it.
-  Future<void> _bgRemovalSettled = Future<void>.value();
+
+  /// The cut-outs that are running, by the number each was asked for under:
+  /// the panel's, and the AI Cut sheet's engine runs and feather changes. The
+  /// sheet can be closed over its own, and two can run at once (#111).
+  final Map<int, Completer<void>> _cutoutsRunning = {};
+
+  /// Whether the AI Cut sheet is open. It shows its work itself, so the
+  /// canvas does only once the sheet is gone.
+  bool _cutSheetOpen = false;
+
+  /// A cut-out is running, and no sheet is there to show it.
+  bool get _removingBg => _cutoutsRunning.isNotEmpty && !_cutSheetOpen;
+
+  /// Completes when every cut-out running now has ended, so that a Resize
+  /// image can wait for them rather than swap the photo under one.
+  Future<void> get _bgRemovalSettled => Future.wait([
+    for (final running in _cutoutsRunning.values) running.future,
+  ]);
+
+  /// What else is at work on a photo's pixels, in the words of its overlay,
+  /// or null. No cut-out starts meanwhile: a resize would get a mask of the
+  /// old size, and an object removal puts back the mask it started from.
+  String? get _photoBusy => _resizing
+      ? _l10n.resizingImage
+      : _inpainting
+      ? _l10n.fillingBackground
+      : _samBusy
+      ? _l10n.findingObject
+      : null;
+
   // Landscape only: whether the tool column beside the rail is showing.
   bool _sidePanelOpen = true;
   // Set when the SAM engine hard-fails (precompute/segmentAt threw): a broken
@@ -2418,9 +2444,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           GradientButton(
             label: label,
             icon: Icons.auto_awesome,
-            // Busy through a Resize image too: a cut-out made for the photo
-            // being swapped out must not land on the new one.
-            busy: _removingBg || _resizing,
+            // Busy through other work on the photo's pixels too, see
+            // [_photoBusy].
+            busy: _removingBg || _photoBusy != null,
             gradient: removed ? null : context.tokens.cutoutGradient,
             solidColor: removed ? context.colors.neutralButton : null,
             foreground: removed
@@ -2731,13 +2757,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// via the controller's history). Gracefully reports when no engine can run.
   Future<void> _removeBackground(ImageLayer image, {bool refine = true}) async {
     final loadId = _openLoad;
-    // A Resize image swaps this photo for one of another size, and a cut-out
-    // made for the old one must not land on it - the button shows busy then.
-    if (_resizing) return;
+    // Not while other work is on the photo's pixels, see [_photoBusy] - the
+    // button shows busy then.
+    if (_photoBusy != null) return;
     if (!await _ensureAiAllowed()) return;
-    setState(() => _removingBg = true);
-    final settled = Completer<void>();
-    _bgRemovalSettled = settled.future;
+    final ask = _beginCutout();
     try {
       final registry = ref.read(segmentationRegistryProvider);
       final preferred =
@@ -2746,49 +2770,34 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         SegmentationRequest(imagePath: image.assetPath),
         preferredId: preferred.engineId,
       );
+      if (!_cutoutWanted(image.id, ask, loadId)) return;
       if (result == null) {
-        if (_stillOpen(loadId)) {
-          _toast(_l10n.bgRemovalUnavailable, ok: false);
-        }
+        _toast(_l10n.bgRemovalUnavailable, ok: false);
         return;
       }
-      // The clean-up chain crunches every pixel of a photo-sized mask - run it
-      // off the UI isolate so the "Working…" spinner actually animates
-      // (docs/reviews/2026-07-19-review.md).
-      final mask = await _processCutoutMask(result.mask, refine: refine);
-      // `ref` after an await is unsafe once unmounted - in riverpod 3.x that is
-      // a real StateError, which the catch below would have swallowed as
-      // "couldn't remove the background".
-      if (!_stillOpen(loadId)) return;
-      final path = await ref.read(maskStoreProvider).save(mask, id: image.id);
-      if (!_stillOpen(loadId)) return;
-      // The overlay does not block the dock or the Layers panel, so the layer
-      // may have been deleted - or the frame switched - while this ran.
-      // Applying to a document that no longer has it is a no-op that used to
-      // still toast "Background removed" over an unchanged picture.
-      if (!_controller.hasLayer(image.id)) {
-        _toast(_l10n.layerGoneCutoutDiscarded, ok: false);
-        return;
-      }
-      _maskGc.supersede(image.maskPath, path);
-      _controller.setImageMask(image.id, path);
-      if (_stillOpen(loadId)) {
-        // Report which engine actually ran - it may differ from the preference
-        // if that one was unavailable and the registry fell through.
-        final used = SegModel.fromEngineId(result.engineId);
-        _toast(
-          used == null
-              ? _l10n.backgroundRemoved
-              : _l10n.backgroundRemovedWith(used.labelOf(_l10n)),
-        );
-      }
+      final applied = await _applyCutout(
+        image,
+        result.mask,
+        loadId: loadId,
+        ask: ask,
+        keepLargest: refine,
+        feather: refine ? 1 : 0,
+      );
+      if (!applied) return;
+      // Report which engine actually ran - it may differ from the preference
+      // if that one was unavailable and the registry fell through.
+      final used = SegModel.fromEngineId(result.engineId);
+      _toast(
+        used == null
+            ? _l10n.backgroundRemoved
+            : _l10n.backgroundRemovedWith(used.labelOf(_l10n)),
+      );
     } catch (_) {
-      if (_stillOpen(loadId)) {
+      if (_cutoutWanted(image.id, ask, loadId)) {
         _toast(_l10n.bgRemovalFailed, ok: false);
       }
     } finally {
-      settled.complete();
-      if (mounted) setState(() => _removingBg = false);
+      _endCutout(ask);
     }
   }
 
@@ -2804,9 +2813,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  /// Numbers what the AI Cut sheet is asked for: each run of an engine and
-  /// each feather change, in the order the user asked.
+  /// Numbers every cut-out asked for: each run of the panel's button, and each
+  /// engine run and feather change of the AI Cut sheet, in the order the user
+  /// asked.
   int _cutoutAsks = 0;
+
+  /// Starts a cut-out and answers its number. [_endCutout] has to follow,
+  /// however the work ends.
+  int _beginCutout() {
+    final ask = ++_cutoutAsks;
+    setState(() => _cutoutsRunning[ask] = Completer<void>());
+    return ask;
+  }
+
+  void _endCutout(int ask) {
+    _cutoutsRunning.remove(ask)!.complete();
+    if (mounted) setState(() {});
+  }
 
   /// The number of the newest cut-out that has landed, per layer.
   final Map<String, int> _cutoutLanded = {};
@@ -2859,6 +2882,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// [SegModel] preference), or switch to removing an object. The sheet shows
   /// the processing itself, and its done stage has the edge feather.
   void _showBgSheet() {
+    if (_photoBusy case final busy?) {
+      _toast(busy, ok: false);
+      return;
+    }
     final selected = ref.read(editorControllerProvider).selectedLayer;
     final image = selected is ImageLayer ? selected : null;
     if (image == null) {
@@ -2873,6 +2900,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     var engineLabel = '';
     AlphaMask? raw;
 
+    setState(() => _cutSheetOpen = true);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -2906,7 +2934,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               }
               engineLabel = model.labelOf(_l10n);
               setSheet(() => stage = 'processing');
-              final ask = ++_cutoutAsks;
+              final ask = _beginCutout();
               try {
                 final result = await _segment(image);
                 // Deliberately not keyed on the sheet's `mounted`. The sheet
@@ -2953,6 +2981,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 if (!_cutoutWanted(image.id, ask, loadId)) return;
                 if (sheetCtx.mounted) setSheet(() => stage = 'choose');
                 _toast(_l10n.bgRemovalFailed, ok: false);
+              } finally {
+                _endCutout(ask);
               }
             }
 
@@ -3040,7 +3070,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         label: feather.round().toString(),
                         onChanged: (v) => setSheet(() => feather = v),
                         onChangeEnd: (v) async {
-                          final ask = ++_cutoutAsks;
+                          final ask = _beginCutout();
                           try {
                             final applied = await _applyCutout(
                               image,
@@ -3061,6 +3091,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             if (_cutoutWanted(image.id, ask, loadId)) {
                               _toast(_l10n.bgRemovalFailed, ok: false);
                             }
+                          } finally {
+                            _endCutout(ask);
                           }
                         },
                       ),
@@ -3169,7 +3201,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           },
         ),
       ),
-    );
+      // Completes at the pop, not after the slide out: the scrim lets taps
+      // through already while the sheet slides.
+    ).whenComplete(() {
+      if (mounted) setState(() => _cutSheetOpen = false);
+    });
   }
 
   /// "Auto-refine edges" toggle - gates the keep-largest-component + feather
@@ -4416,9 +4452,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// or a fill that landed after the resize would set a mask made for the OLD
   /// photo onto the new one - drawn correctly, since the renderer normalises a
   /// mask, but the next erase stroke would then paint at the wrong pixels. So
-  /// it waits for a cut-out in flight and queues on the same lock as strokes
-  /// and object removal; while it runs, the overlay keeps new taps off the
-  /// canvas and Remove background shows busy.
+  /// it waits for every cut-out in flight and queues on the same lock as
+  /// strokes and object removal; while it runs, the overlay keeps new taps off
+  /// the canvas, Remove background shows busy and AI Cut does not open.
   Future<void> _resizeImage(
     int width,
     int height,
@@ -4447,7 +4483,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     ResampleMethod method,
     int loadId,
   ) async {
-    // It waited for a cut-out and for the strokes before it.
+    // It waited for the cut-outs and for the strokes before it.
     if (!_stillOpen(loadId)) return;
     final project = ref.read(editorControllerProvider).project;
     final photos = await ref
@@ -5703,22 +5739,8 @@ class _PanelHint extends StatelessWidget {
 // closure context with the `setState(() => …)` closures, dragging `this` (the
 // whole State) into the isolate message and failing to send at runtime.
 
-/// Full clean-up chain for a fresh AI cut-out result.
-Future<AlphaMask> _processCutoutMask(AlphaMask raw, {bool refine = true}) =>
-    Isolate.run(
-      () => MaskProcessing.process(
-        raw,
-        refine
-            ? const MaskProcessingOptions()
-            : const MaskProcessingOptions(
-                keepLargestComponent: false,
-                featherRadius: 0,
-              ),
-      ),
-    );
-
-/// Cleans up a raw engine mask with an explicit [feather] radius - used by the
-/// AI-Cut sheet's done stage so the edge-feather slider is live.
+/// Cleans up a raw engine mask with an explicit [feather] radius, which the
+/// edge-feather slider of the AI-Cut sheet's done stage changes live.
 Future<AlphaMask> _processMask(
   AlphaMask raw, {
   required bool keepLargest,

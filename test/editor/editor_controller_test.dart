@@ -482,6 +482,26 @@ void main() {
       expect(controller.hasLayer('l_0'), isFalse);
     });
 
+    test('imageLayer finds a photo in any frame, not only the current one', () {
+      final controller = open(
+        projectWith(const [], currentFrameIndex: 1).copyWith(
+          frames: [
+            Frame(
+              id: 'p_f0',
+              layers: [img(id: 'l_0', maskPath: '/fake/mask.png')],
+            ),
+            Frame(
+              id: 'p_f1',
+              layers: [txt(id: 'l_1')],
+            ),
+          ],
+        ),
+      ).controller;
+      expect(controller.imageLayer('l_0')?.maskPath, '/fake/mask.png');
+      expect(controller.imageLayer('l_1'), isNull);
+      expect(controller.imageLayer('nope'), isNull);
+    });
+
     test('two edits sharing a coalesce key fold into a single undo step', () {
       final (:container, :controller) = open(projectWith([txt(id: 'l_0')]));
       controller.setOpacity('l_0', 0.8);
