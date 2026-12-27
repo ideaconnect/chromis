@@ -334,6 +334,12 @@ abstract class AppLocalizations {
   /// **'copy'**
   String get copySuffix;
 
+  /// Shown when Duplicate makes no copy: it cannot be written, or the project cannot be read. A failed copy is not tried again, so the text must not promise it.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t duplicate the project'**
+  String get duplicateProjectFailed;
+
   /// No description provided for @deleteProjectTitle.
   ///
   /// In en, this message translates to:

@@ -140,6 +140,9 @@ class AppLocalizationsDe extends AppLocalizations {
   String get copySuffix => '(Kopie)';
 
   @override
+  String get duplicateProjectFailed => 'Projekt konnte nicht dupliziert werden';
+
+  @override
   String deleteProjectTitle(String name) {
     return '„$name“ löschen?';
   }

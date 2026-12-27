@@ -42,6 +42,10 @@ import '../support/test_disk.dart';
 /// could not be saved belong to the repository, and the editor's own retry no
 /// longer brings a deleted project back or writes over a reopened one. There
 /// too: a project that Home saves itself, from a photo or a Rename (#116).
+///
+/// And Duplicate, from the menu of a tile: it lists a copy or says that it made
+/// none (#119). Duplicate and Delete also when All projects is left before they
+/// are done.
 void main() {
   final en = lookupAppLocalizations(const Locale('en'));
 
@@ -91,6 +95,7 @@ void main() {
   Future<ProviderContainer> pumpApp(
     WidgetTester tester, {
     ImageImportService? imports,
+    Locale? locale,
   }) async {
     File('${tmp.path}/projects/a.json')
       ..createSync(recursive: true)
@@ -112,6 +117,7 @@ void main() {
         container: container,
         child: MaterialApp.router(
           theme: darkAppTheme,
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           routerConfig: router,
@@ -132,6 +138,11 @@ void main() {
   Finder tileOn(Type screen, [String name = 'Alpha']) => find.descendant(
     of: find.byType(screen),
     matching: find.widgetWithText(ProjectTile, name),
+  );
+
+  Finder tilesOn(Type screen) => find.descendant(
+    of: find.byType(screen),
+    matching: find.byType(ProjectTile),
   );
 
   /// Every mounted editor, also a covered one.
@@ -164,6 +175,20 @@ void main() {
       find.descendant(of: find.byType(Drawer), matching: find.text(label)),
     );
     await tester.pump();
+  }
+
+  /// The app on All projects, opened from the menu on Home.
+  Future<void> openAllProjects(WidgetTester tester) async {
+    await pumpApp(tester);
+    await tapMenuEntry(tester, 'All projects');
+    await settle(tester);
+  }
+
+  /// Back to Home, with All projects gone: a `ref` of it throws from here on.
+  Future<void> leaveAllProjects(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(AllProjectsScreen, skipOffstage: false), findsNothing);
   }
 
   /// All projects is on screen, with nothing but Home under it.
@@ -724,18 +749,12 @@ void main() {
   });
 
   group('a Rename in All projects on a full disk', () {
-    Future<void> openAllProjects(WidgetTester tester) async {
-      await pumpApp(tester);
-      await tapMenuEntry(tester, 'All projects');
-      await settle(tester);
-      disk.full = true;
-    }
-
     testWidgets('is reported, listed there at once, and saved later', (
       tester,
     ) async {
       final toasts = recordToasts(tester);
       await openAllProjects(tester);
+      disk.full = true;
 
       await rename(tester, 'Beta', screen: AllProjectsScreen);
       expect(toasts, [en.saveRetrying]);
@@ -751,6 +770,7 @@ void main() {
       tester,
     ) async {
       await openAllProjects(tester);
+      disk.full = true;
 
       final hold = repo.saveHold = Completer<void>();
       await rename(tester, 'Beta', screen: AllProjectsScreen);
@@ -768,6 +788,118 @@ void main() {
       disk.full = false;
       await playRetries(tester);
       expect(onDisk('a').name, 'Beta');
+    });
+  });
+
+  group('Duplicate', () {
+    for (final screen in [HomeScreen, AllProjectsScreen]) {
+      final where = screen == HomeScreen ? 'on Home' : 'in All projects';
+
+      Future<void> open(WidgetTester tester) async {
+        if (screen == HomeScreen) {
+          await pumpApp(tester);
+        } else {
+          await openAllProjects(tester);
+        }
+      }
+
+      testWidgets('$where lists the copy and says nothing', (tester) async {
+        final toasts = recordToasts(tester);
+        await open(tester);
+
+        await tapTileMenu(tester, 'Duplicate', screen: screen);
+        expect(tileOn(screen), findsOneWidget);
+        expect(tileOn(screen, 'Alpha copy'), findsOneWidget);
+        expect(toasts, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('$where on a full disk says so, and no copy appears later', (
+        tester,
+      ) async {
+        final toasts = recordToasts(tester);
+        await open(tester);
+        disk.full = true;
+
+        await tapTileMenu(tester, 'Duplicate', screen: screen);
+        expect(toasts, [en.duplicateProjectFailed]);
+        expect(tilesOn(screen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        disk.full = false;
+        await playRetries(tester);
+        expect(tilesOn(screen), findsOneWidget);
+        expect(disk.landed, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('$where of a file that cannot be read says so, and the tile '
+          'goes', (tester) async {
+        final toasts = recordToasts(tester);
+        await open(tester);
+        // Cut off after the app has listed it.
+        File('${tmp.path}/projects/a.json').writeAsStringSync('{"id":');
+
+        await tapTileMenu(tester, 'Duplicate', screen: screen);
+        expect(toasts, [en.duplicateProjectFailed]);
+        expect(tilesOn(screen), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('on Home in Polish names the copy in Polish', (tester) async {
+      final toasts = recordToasts(tester);
+      await pumpApp(tester, locale: const Locale('pl'));
+
+      await tapTileMenu(tester, 'Duplikuj');
+      expect(tileOn(HomeScreen, 'Alpha (kopia)'), findsOneWidget);
+      expect(toasts, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('All projects left before the work is done', () {
+    for (final full in [true, false]) {
+      testWidgets('Duplicate, ${full ? 'then the disk is full' : 'with room'}: '
+          'Home lists what is there', (tester) async {
+        await openAllProjects(tester);
+        // Not repo.saveHold: a copy is not written through save().
+        final hold = disk.hold = Completer<void>();
+        await tapTileMenu(tester, 'Duplicate', screen: AllProjectsScreen);
+        await leaveAllProjects(tester);
+        expect(
+          tilesOn(HomeScreen),
+          findsOneWidget,
+          reason: 'the write is held',
+        );
+
+        disk.full = full;
+        hold.complete();
+        await settle(tester);
+        expect(tilesOn(HomeScreen), findsNWidgets(full ? 1 : 2));
+        expect(tileOn(HomeScreen), findsOneWidget);
+        expect(
+          tileOn(HomeScreen, 'Alpha copy'),
+          full ? findsNothing : findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('Delete: Home has no tile of it', (tester) async {
+      await openAllProjects(tester);
+      final hold = repo.deleteHold = Completer<void>();
+      await tapTileMenu(tester, 'Delete', screen: AllProjectsScreen);
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await settle(tester);
+      await leaveAllProjects(tester);
+      expect(tilesOn(HomeScreen), findsOneWidget, reason: 'the delete is held');
+
+      hold.complete();
+      await settle(tester);
+      expect(find.byType(ProjectTile), findsNothing);
+      expect(File('${tmp.path}/projects/a.json').existsSync(), isFalse);
+      expect(tester.takeException(), isNull);
     });
   });
 
@@ -881,6 +1013,7 @@ class _HoldingRepo extends ProjectRepository {
   /// Calls on one hold go on in the order they came.
   Completer<void>? saveHold;
   Completer<void>? loadHold;
+  Completer<void>? deleteHold;
 
   /// The calls past their hold that have not returned.
   int working = 0;
@@ -911,5 +1044,5 @@ class _HoldingRepo extends ProjectRepository {
   Future<List<Project>> list() => _run(null, super.list);
 
   @override
-  Future<void> delete(String id) => _run(null, () => super.delete(id));
+  Future<void> delete(String id) => _run(deleteHold, () => super.delete(id));
 }

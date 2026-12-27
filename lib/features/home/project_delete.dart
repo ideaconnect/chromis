@@ -15,6 +15,9 @@ Future<void> confirmAndDeleteProject(
   Project project,
 ) async {
   final l10n = AppLocalizations.of(context);
+  // For the refresh at the end: [ref] throws once its screen is gone, and the
+  // user can leave All projects while the project is being deleted.
+  final container = ProviderScope.containerOf(context, listen: false);
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -53,5 +56,5 @@ Future<void> confirmAndDeleteProject(
   if (ok != true) return;
 
   await ref.read(projectRepositoryProvider).delete(project.id);
-  ref.invalidate(savedProjectsProvider);
+  container.invalidate(savedProjectsProvider);
 }

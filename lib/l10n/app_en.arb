@@ -78,6 +78,10 @@
   "@copySuffix": {
     "description": "Appended to a duplicated project's name, as in \"Sunset copy\"."
   },
+  "duplicateProjectFailed": "Couldn't duplicate the project",
+  "@duplicateProjectFailed": {
+    "description": "Shown when Duplicate makes no copy: it cannot be written, or the project cannot be read. A failed copy is not tried again, so the text must not promise it."
+  },
   "deleteProjectTitle": "Delete \"{name}\"?",
   "@deleteProjectTitle": {
     "placeholders": {

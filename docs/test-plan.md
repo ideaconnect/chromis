@@ -230,11 +230,11 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   a save that fails tells its caller without failing the one behind it.
   After a write that failed (#114, `test/support/test_disk.dart`): a newer save
   still being written when the next try is due is the only one that lands, and
-  a `load` asked meanwhile waits for it; `delete` during a save that then fails leaves nothing, also with an older try
-  due meanwhile; the sweep keeps the photo and mask of the project that waits
-  until it is deleted; a `duplicate` that failed does not appear later, and one
-  of a waiting project has its unsaved edits; `list` has them also when the try
-  lands while it reads.
+  a `load` asked meanwhile waits for it; `delete` during a save that then fails
+  leaves nothing, also with an older try due meanwhile; the sweep keeps the
+  photo and mask of the project that waits until it is deleted; a `duplicate`
+  that failed does not appear later, and one of a waiting project has its
+  unsaved edits; `list` has them also when the try lands while it reads.
 - **`new_project_persists_test.dart`** - the Home start flows that fill a project
   before the editor mounts, with a stub import and a recording repository. "Open
   a photo" saves before the editor is there; a cancelled pick saves nothing,
@@ -271,6 +271,12 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   Home when All projects was left before the write failed. "Open a photo" opens
   the editor, and the project is saved later without an edit, also after Back to
   Home, which lists it meanwhile.
+  Duplicate, from the tile's menu on Home and in All projects (#119): it lists
+  the copy and says nothing, on Home in Polish with the Polish word in its name;
+  on a full disk it says so and no copy appears later; for a file cut off after
+  it was listed it says so and the tile goes. All projects left before the work
+  is done: Home gets the copy when it could be written and none when the disk is
+  full, and no tile stays of a project whose Delete was still running.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
   editor on a new project and saves nothing. From the editor it replaces that
