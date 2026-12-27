@@ -649,6 +649,7 @@ void main() {
       disk.full = false;
       final hold = disk.hold = Completer<void>();
       final newer = repo.save(buildProject(id: 'p', name: 'new'));
+      final loaded = repo.load('p');
       await pastRetries();
       expect(disk.landed, isEmpty, reason: 'held');
       hold.complete();
@@ -657,6 +658,7 @@ void main() {
 
       expect(disk.landed.map((p) => p.name), ['new']);
       expect((await repo.load('p'))?.name, 'new');
+      expect((await loaded)?.name, 'new', reason: 'it waits for the write');
     });
 
     test('delete() during a save that then fails leaves nothing', () async {
