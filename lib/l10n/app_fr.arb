@@ -38,6 +38,7 @@
   "renameProject": "Renommer le projet",
   "projectNameHint": "Nom du projet",
   "copySuffix": "(copie)",
+  "duplicateProjectFailed": "Impossible de dupliquer le projet",
   "deleteProjectTitle": "Supprimer « {name} » ?",
   "allProjects": "Tous les projets",
   "searchProjects": "Rechercher dans vos projets",

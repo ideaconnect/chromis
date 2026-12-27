@@ -8,6 +8,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/widgets/responsive_center.dart';
 import '../../l10n/app_localizations.dart';
 import 'project_delete.dart';
+import 'project_duplicate.dart';
 import 'project_open.dart';
 import 'project_rename.dart';
 import 'project_repository.dart';
@@ -42,15 +43,6 @@ class _AllProjectsScreenState extends ConsumerState<AllProjectsScreen> {
   /// Confirms and deletes the project.
   Future<void> _deleteProject(Project project) =>
       confirmAndDeleteProject(context, ref, project);
-
-  /// Saves a deep copy (`<name> copy`, fresh ids, shared asset files) and
-  /// refreshes the list.
-  Future<void> _duplicateProject(String id) async {
-    await ref
-        .read(projectRepositoryProvider)
-        .duplicate(id, copyLabel: AppLocalizations.of(context).copySuffix);
-    ref.invalidate(savedProjectsProvider);
-  }
 
   /// The content column width. Deliberately the same number Home uses, so
   /// "See all" does not jump from a 3-column grid to a 2-column one.
@@ -117,7 +109,8 @@ class _AllProjectsScreenState extends ConsumerState<AllProjectsScreen> {
                             radius: tokens.radiusCard,
                             onTap: () => openProject(context, ref, p),
                             onRename: () => renameProject(context, ref, p),
-                            onDuplicate: () => _duplicateProject(p.id),
+                            onDuplicate: () =>
+                                duplicateProject(context, ref, p),
                             onDelete: () => _deleteProject(p),
                           ),
                       ],

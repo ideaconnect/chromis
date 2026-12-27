@@ -141,6 +141,9 @@ class AppLocalizationsCs extends AppLocalizations {
   String get copySuffix => '(kopie)';
 
   @override
+  String get duplicateProjectFailed => 'Projekt se nepodařilo duplikovat';
+
+  @override
   String deleteProjectTitle(String name) {
     return 'Smazat „$name“?';
   }

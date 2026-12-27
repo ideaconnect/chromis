@@ -28,6 +28,7 @@ import '../editor/widgets/canvas_size_sheet.dart';
 import '../go_pro/iap.dart';
 import '../grid/widgets/grid_setup_sheet.dart';
 import 'project_delete.dart';
+import 'project_duplicate.dart';
 import 'project_open.dart';
 import 'project_rename.dart';
 import 'project_repository.dart';
@@ -114,12 +115,12 @@ class HomeScreen extends ConsumerWidget {
         photoLabel: photoLabel,
       );
     }
+    if (!context.mounted) return;
     // Persist as soon as there are photos in it. The editor only auto-saves on
     // an edit made while IT is on screen, and these cells were filled before it
     // mounted - so backing straight out of a fresh collage used to lose it,
     // photos and all. An empty collage is still left unsaved, like a blank
     // canvas: nothing has been chosen yet.
-    if (!context.mounted) return;
     if (picked.isNotEmpty) await _persist(context, ref);
     if (context.mounted) unawaited(context.pushNamed(Routes.editor));
   }
@@ -200,18 +201,6 @@ class HomeScreen extends ConsumerWidget {
     WidgetRef ref,
     Project project,
   ) => confirmAndDeleteProject(context, ref, project);
-
-  /// Saves a deep copy (`<name> copy`, fresh ids, shared asset files).
-  Future<void> _duplicateProject(
-    BuildContext context,
-    WidgetRef ref,
-    Project p,
-  ) async {
-    await ref
-        .read(projectRepositoryProvider)
-        .duplicate(p.id, copyLabel: AppLocalizations.of(context).copySuffix);
-    ref.invalidate(savedProjectsProvider);
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -347,7 +336,7 @@ class HomeScreen extends ConsumerWidget {
                               onTap: () => openProject(context, ref, p),
                               onRename: () => renameProject(context, ref, p),
                               onDuplicate: () =>
-                                  _duplicateProject(context, ref, p),
+                                  duplicateProject(context, ref, p),
                               onDelete: () => _deleteProject(context, ref, p),
                             ),
                         ],

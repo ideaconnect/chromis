@@ -38,6 +38,7 @@
   "renameProject": "Přejmenovat projekt",
   "projectNameHint": "Název projektu",
   "copySuffix": "(kopie)",
+  "duplicateProjectFailed": "Projekt se nepodařilo duplikovat",
   "deleteProjectTitle": "Smazat „{name}“?",
   "allProjects": "Všechny projekty",
   "searchProjects": "Hledej v projektech",
