@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -152,14 +153,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// What else is at work on a photo's pixels, in the words of its overlay,
   /// or null. No cut-out starts meanwhile: a resize would get a mask of the
-  /// old size, and an object removal puts back the mask it started from.
+  /// old size, an object removal puts back the mask it started from, and a
+  /// merge takes the photo away.
   String? get _photoBusy => _resizing
       ? _l10n.resizingImage
       : _inpainting
       ? _l10n.fillingBackground
       : _samBusy
       ? _l10n.findingObject
+      : _merging
+      ? _l10n.mergingLayers
       : null;
+
+  /// The words of the overlay that covers the canvas, a cut-out's included, or
+  /// null. Undo and Redo are off meanwhile and no merge starts (#115): the
+  /// photo would change under work that takes seconds, which is then dropped,
+  /// or lands and clears what Redo held.
+  String? get _covered =>
+      _photoBusy ?? (_removingBg ? _l10n.removingBackground : null);
 
   // Landscape only: whether the tool column beside the rail is showing.
   bool _sidePanelOpen = true;
@@ -192,6 +203,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Size? _workingImageSize;
   // Serializes erase strokes so overlapping async applies can't race and lose
   // dabs (each stroke starts only after the previous one has fully applied).
+  // Object removal and Resize image queue here too, and so do Undo and Redo:
+  // an Undo takes back the stroke that is still being written, not the edit
+  // before it.
   Future<void> _strokeLock = Future<void>.value();
 
   /// The blue mark drawn under the finger during an erase, held until the real
@@ -247,6 +261,47 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// It is dropped instead, without a toast - that would speak about a project
   /// the user has left.
   bool _stillOpen(int loadId) => mounted && _openLoad == loadId;
+
+  /// Whether [layer] still shows the photo and the mask that work on it read.
+  ///
+  /// The open document can move on under work too: its photo is deleted in the
+  /// Layers panel, or gets its background back. A result made from what was
+  /// there before would undo that, or put a mask of another size on the photo
+  /// (#115). So a stroke, an object removal and a fill ask this after their
+  /// last `await`, and are dropped without a toast when it is false. Undo and
+  /// Redo do not come between by themselves, see [_covered] and [_inTurn].
+  bool _sameBase(ImageLayer layer) {
+    final now = _controller.imageLayer(layer.id);
+    return now != null &&
+        now.assetPath == layer.assetPath &&
+        now.maskPath == layer.maskPath;
+  }
+
+  /// Whether the layers of [group] are still on the current frame as they were
+  /// when its picture was drawn, and in the same order.
+  bool _sameLayers(List<Layer> group) {
+    final ids = {for (final layer in group) layer.id};
+    final now = ref.read(editorControllerProvider).layers;
+    return listEquals([
+      for (final layer in now)
+        if (ids.contains(layer.id)) layer,
+    ], group);
+  }
+
+  void _undo() => _inTurn(() => _controller.undo());
+
+  void _redo() => _inTurn(() => _controller.redo());
+
+  /// Runs [step] once the strokes before it are written, unless another
+  /// project is open by then - it would take back an edit of that one.
+  void _inTurn(VoidCallback step) {
+    final loadId = _openLoad;
+    _strokeLock = _strokeLock
+        .then((_) {
+          if (_stillOpen(loadId)) step();
+        })
+        .catchError((Object _) {});
+  }
 
   /// [ok] false paints the toast's status dot red - the pill used to report a
   /// failure with a success badge.
@@ -511,11 +566,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               final topBar = _TopBar(
                 title: editor.project.name,
                 layerCount: editor.layers.length,
-                canUndo: _controller.canUndo,
-                canRedo: _controller.canRedo,
+                canUndo: _controller.canUndo && _covered == null,
+                canRedo: _controller.canRedo && _covered == null,
                 onExport: () => context.pushNamed(Routes.export),
-                onUndo: _controller.undo,
-                onRedo: _controller.redo,
+                onUndo: _undo,
+                onRedo: _redo,
                 onRename: _renameProject,
                 onCanvasSize: _showCanvasSize,
               );
@@ -2445,8 +2500,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             label: label,
             icon: Icons.auto_awesome,
             // Busy through other work on the photo's pixels too, see
-            // [_photoBusy].
-            busy: _removingBg || _photoBusy != null,
+            // [_covered].
+            busy: _covered != null,
             gradient: removed ? null : context.tokens.cutoutGradient,
             solidColor: removed ? context.colors.neutralButton : null,
             foreground: removed
@@ -2843,9 +2898,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Processes [mask] (keep-largest + [feather]) and applies it to [image] as
   /// its cut-out alpha. Re-callable from the done stage's feather slider.
   ///
-  /// Answers whether it was applied: false when the layer is gone, which it
-  /// says itself, when the document of [loadId] is no longer the open one, or
-  /// when a cut-out asked for after [ask] is already on the layer.
+  /// Answers whether it was applied: false when the layer is gone or shows
+  /// another photo, which it says itself, when the document of [loadId] is no
+  /// longer the open one, or when a cut-out asked for after [ask] is already on
+  /// the layer.
   Future<bool> _applyCutout(
     ImageLayer image,
     AlphaMask mask, {
@@ -2869,6 +2925,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final layer = _controller.imageLayer(image.id);
     if (layer == null) {
       _toast(_l10n.layerGoneCutoutDiscarded, ok: false);
+      return false;
+    }
+    // The photo only, not [_sameBase]: the mask is what a cut-out replaces.
+    if (layer.assetPath != image.assetPath) {
+      _toast(_l10n.bgRemovalFailed, ok: false);
       return false;
     }
     _maskGc.supersede(layer.maskPath, path);
@@ -2962,9 +3023,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 // change.
                 if (!_cutoutWanted(image.id, ask, loadId)) return;
                 if (!applied) {
-                  // The layer is gone, and _applyCutout has said so. A merge
-                  // can replace it under an open sheet, which has nothing
-                  // left to offer.
+                  // The layer is gone or shows another photo, and _applyCutout
+                  // has said so. An Undo that waited behind a stroke can do
+                  // that under an open sheet, which has nothing left to offer.
                   closeSheet();
                   return;
                 }
@@ -3080,7 +3141,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                               keepLargest: autoRefine,
                               feather: v.round(),
                             );
-                            // The photo can be merged away on "done" too.
+                            // The photo can go or change on "done" too.
                             if (!applied &&
                                 _cutoutWanted(image.id, ask, loadId)) {
                               closeSheet();
@@ -3464,7 +3525,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       final path = await ref
           .read(maskStoreProvider)
           .save(painted, id: layer.id);
-      if (!_stillOpen(loadId)) return;
+      if (!_stillOpen(loadId) || !_sameBase(layer)) return;
       // The mask this stroke replaces becomes an undo-only reference; queue it
       // for reclamation once it drops out of history.
       _maskGc.supersede(layer.maskPath, path);
@@ -3568,8 +3629,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             if (!_stillOpen(loadId)) return;
             await _inpaintObject(layer, blob, _workingMask!, loadId);
           } else {
-            await _applyRemovedMask(layer, result.mask!, loadId);
-            if (_stillOpen(loadId)) _toast(_l10n.objectRemoved);
+            if (await _applyRemovedMask(layer, result.mask!, loadId)) {
+              _toast(_l10n.objectRemoved);
+            }
           }
       }
     } catch (_) {
@@ -3578,17 +3640,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   /// Persists [next] as the layer's mask - shared by both removal tiers.
-  Future<void> _applyRemovedMask(
+  /// Answers whether it was applied, see [_stillOpen] and [_sameBase].
+  Future<bool> _applyRemovedMask(
     ImageLayer layer,
     AlphaMask next,
     int loadId,
   ) async {
     final path = await ref.read(maskStoreProvider).save(next, id: layer.id);
-    if (!_stillOpen(loadId)) return;
+    if (!_stillOpen(loadId) || !_sameBase(layer)) return false;
     _maskGc.supersede(layer.maskPath, path);
     _workingMask = next; // not before the check, as for a stroke
     _workingMaskPath = path;
     _controller.setImageMask(layer.id, path);
+    return true;
   }
 
   /// Warms the SAM embedding for [assetPath] so the first escalated tap only
@@ -3675,8 +3739,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // Feather + subtract are two more full-mask passes - same treatment.
       final next = await _subtractObject(current, object);
       if (!_stillOpen(loadId)) return;
-      await _applyRemovedMask(layer, next, loadId);
-      if (_stillOpen(loadId)) _toast(_l10n.objectRemoved);
+      if (await _applyRemovedMask(layer, next, loadId)) {
+        _toast(_l10n.objectRemoved);
+      }
     } catch (_) {
       if (_stillOpen(loadId)) _toast(_l10n.objectRemoveFailed, ok: false);
     } finally {
@@ -3700,14 +3765,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (filled == null) {
         final next = await _subtractObject(current, object);
         if (!_stillOpen(loadId)) return;
-        await _applyRemovedMask(layer, next, loadId);
-        if (_stillOpen(loadId)) _toast(_l10n.fillUnavailable, ok: false);
+        if (await _applyRemovedMask(layer, next, loadId)) {
+          _toast(_l10n.fillUnavailable, ok: false);
+        }
         return;
       }
       final newPath = await ref
           .read(imageImportServiceProvider)
           .storeBytes(filled);
-      if (!_stillOpen(loadId)) return;
+      if (!_stillOpen(loadId) || !_sameBase(layer)) return;
       _controller.replaceImageAsset(layer.id, newPath);
       if (_stillOpen(loadId)) _toast(_l10n.objectFilled);
     } finally {
@@ -4133,9 +4199,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   /// Renders each group to a PNG and swaps the originals for it - one undo
-  /// step for the whole operation, whatever it merged.
+  /// step for the whole operation, whatever it merged. Nothing is merged when
+  /// one of them changed meanwhile: the picture shows it as it was.
   Future<void> _merge(List<List<Layer>> groups, String doneMessage) async {
-    if (_merging) return;
+    if (_merging) return; // a second tap, with nothing to say about it
+    if (_covered case final busy?) {
+      _toast(busy, ok: false);
+      return;
+    }
     setState(() => _merging = true);
     final loadId = _openLoad;
     final project = ref.read(editorControllerProvider).project;
@@ -4161,6 +4232,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         );
       }
       if (!_stillOpen(loadId)) return;
+      if (!groups.every(_sameLayers)) {
+        _toast(_l10n.mergeFailed, ok: false);
+        return;
+      }
       _controller.applyMerges(specs);
       _toast(doneMessage);
     } catch (_) {
