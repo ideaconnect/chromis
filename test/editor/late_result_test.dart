@@ -113,6 +113,10 @@ void main() {
     return project('alpha', [photo(alphaPhoto, mask: mask.path)]);
   }
 
+  /// Alpha with a second photo over the first.
+  Project twoPhotos(Directory _) =>
+      project('alpha', [photo(alphaPhoto), photo(newPhoto, id: 'l_2')]);
+
   // ------------------------------------------------- what the user asks for
 
   /// A stroke across the photo at [y] of its height.
@@ -612,6 +616,445 @@ void main() {
       }
     },
   );
+
+  // The same project is not enough: the layer has to be the one the work read
+  // (#115). Every case holds the work at its last step, after everything else
+  // it waits for, and changes the layer through the controller.
+  group('dropped once the layer it read has changed:', () {
+    /// [before] is the set-up, whose toasts do not count and of whose steps
+    /// [skip] pass. [says] is what the drop says, and [after] goes on from it.
+    ///
+    /// As in [row], a first run without the [change] shows that the work lands,
+    /// and how long that takes.
+    void changed(
+      String name, {
+      required _Step at,
+      required Future<void> Function(_Editor e) ask,
+      required void Function(_Editor e) change,
+      Project Function(Directory dir)? from,
+      Future<void> Function(_Editor e)? before,
+      int skip = 0,
+      List<String> says = const [],
+      Future<void> Function(_Editor e)? after,
+    }) {
+      testWidgets(name, (tester) async {
+        Future<(_Editor, Project)> held() async {
+          final e = await _Editor.mount(
+            tester,
+            from ?? alpha,
+            newPhoto: newPhoto,
+            at: at,
+            skip: skip,
+          );
+          await before?.call(e);
+          final start = e.open;
+          e.toasts.clear();
+          await ask(e);
+          await e.untilHeld();
+          expect(e.open, start, reason: 'held before it changed anything');
+          return (e, start);
+        }
+
+        var (e, start) = await held();
+        e.letGo();
+        final rounds = await e.until(() => e.open != start, 'the work to land');
+        await e.close();
+
+        (e, start) = await held();
+        change(e);
+        await tester.pump();
+        final left = e.open;
+        final canRedo = e.canRedo;
+        expect(left, isNot(start));
+        e.letGo();
+        await e.rounds(2 * rounds + 10);
+        expect(e.open, left, reason: 'the project is as the user left it');
+        expect(e.canRedo, canRedo);
+        expect(e.toasts, says);
+        await after?.call(e);
+        await e.close();
+      });
+    }
+
+    void undo(_Editor e) {
+      e.controller.undo();
+      expect(e.canRedo, isTrue);
+    }
+
+    void deletePhoto(_Editor e) => e.controller.removeLayer('l_1');
+
+    Future<void> landed(_Editor e, Future<void> Function() ask) async {
+      final start = e.open;
+      await ask();
+      await e.until(() => e.open != start, 'the set-up to land');
+    }
+
+    Future<void> halfSize(_Editor e) => landed(e, () => resize(e));
+
+    changed(
+      'the second stroke, by an undo of the first',
+      at: _Step.maskSave,
+      skip: 1,
+      before: (e) => landed(e, () => erase(e, y: 0.3)),
+      ask: (e) => erase(e, y: 0.7),
+      change: undo,
+    );
+
+    changed(
+      'a stroke, by an undo of the resize before it',
+      at: _Step.maskSave,
+      before: halfSize,
+      ask: (e) => erase(e, y: 0.3),
+      change: undo,
+      after: (e) async {
+        await erase(e, y: 0.7);
+        await e.until(() => e.mask != null, 'the next stroke to land');
+        final mask = await e.readMask();
+        expect(Size(mask.width * 1.0, mask.height * 1.0), const Size(64, 64));
+        expect(mask.rowMin(0.7), lessThan(16), reason: 'the next stroke');
+        expect(mask.rowMin(0.3), 255, reason: 'the dropped stroke');
+      },
+    );
+
+    changed(
+      'Remove object, erasing, by an undo of the stroke before it',
+      at: _Step.maskSave,
+      from: cutOutAlpha,
+      skip: 1,
+      before: (e) => landed(e, () => erase(e, y: 0.3)),
+      ask: (e) => removeObject(e, fill: false),
+      change: undo,
+    );
+
+    changed(
+      'the second fill, by an undo of the first',
+      at: _Step.storeBytes,
+      from: cutOutAlpha,
+      skip: 1,
+      before: (e) async {
+        await landed(e, () => removeObject(e, fill: true));
+        await e.rounds(5); // until the canvas is free again
+      },
+      ask: (e) => removeObject(e, fill: true),
+      change: undo,
+    );
+
+    changed(
+      'Flatten, by an undo of the caption it merges',
+      at: _Step.storeBytes,
+      before: (e) async => e.controller.addTextLayer(),
+      ask: flatten,
+      change: undo,
+      says: [en.mergeFailed],
+    );
+
+    changed(
+      'a cut-out, by an undo of the resize before it',
+      at: _Step.maskSave,
+      before: halfSize,
+      ask: cutOutFromPanel,
+      change: undo,
+      says: [en.bgRemovalFailed],
+    );
+
+    changed(
+      'Remove object, erasing, by its photo being deleted',
+      at: _Step.maskSave,
+      from: cutOutAlpha,
+      ask: (e) => removeObject(e, fill: false),
+      change: deletePhoto,
+    );
+
+    changed(
+      'Remove object, erasing what the object engine finds, by its photo being '
+      'deleted',
+      at: _Step.maskSave,
+      ask: (e) => removeObject(e, fill: false),
+      change: deletePhoto,
+    );
+
+    changed(
+      'Remove object, filling, by its photo being deleted',
+      at: _Step.storeBytes,
+      from: cutOutAlpha,
+      ask: (e) => removeObject(e, fill: true),
+      change: deletePhoto,
+    );
+
+    changed(
+      'Remove object, erasing because the fill failed, by its photo being '
+      'deleted',
+      at: _Step.maskSave,
+      from: cutOutAlpha,
+      ask: (e) {
+        e.gate.broken = _Step.fill;
+        return removeObject(e, fill: true);
+      },
+      change: deletePhoto,
+    );
+
+    changed(
+      'Flatten, by one of its photos being hidden',
+      at: _Step.storeBytes,
+      from: twoPhotos,
+      ask: flatten,
+      change: (e) => e.controller.toggleVisibility('l_2'),
+      says: [en.mergeFailed],
+    );
+
+    changed(
+      'Flatten, by its photos changing places',
+      at: _Step.storeBytes,
+      from: twoPhotos,
+      ask: flatten,
+      change: (e) => e.controller.reorderLayer(0, 1),
+      says: [en.mergeFailed],
+    );
+  });
+
+  // An Undo under a cover would take the photo from under work of seconds, or
+  // be followed by its result, which clears Redo (#115).
+  group('Undo and Redo are off while', () {
+    for (final (name, at, from, ask, busy)
+        in <
+          (
+            String,
+            _Step,
+            Project Function(Directory),
+            Future<void> Function(_Editor),
+            String,
+          )
+        >[
+          (
+            'a photo is resized',
+            _Step.resample,
+            alpha,
+            resize,
+            en.resizingImage,
+          ),
+          (
+            'an object is looked for',
+            _Step.segmentAt,
+            alpha,
+            (e) => removeObject(e, fill: false),
+            en.findingObject,
+          ),
+          (
+            'an object is filled',
+            _Step.fill,
+            cutOutAlpha,
+            (e) => removeObject(e, fill: true),
+            en.fillingBackground,
+          ),
+          (
+            'layers are merged',
+            _Step.storeBytes,
+            twoPhotos,
+            flatten,
+            en.mergingLayers,
+          ),
+          (
+            'a background is removed',
+            _Step.cutOut,
+            alpha,
+            cutOutFromPanel,
+            en.removingBackground,
+          ),
+        ]) {
+      testWidgets(name, (tester) async {
+        final e = await _Editor.mount(tester, from, newPhoto: newPhoto, at: at);
+        e.controller
+          ..rename('Alpha 1')
+          ..rename('Alpha 2')
+          ..undo();
+        await tester.pump();
+        // An empty history greys them out as well.
+        expect((e.isLive(_undo), e.isLive(_redo)), (true, true));
+
+        final start = e.open;
+        await ask(e);
+        await e.untilHeld();
+        expect(find.text(busy), findsOneWidget);
+        expect((e.isLive(_undo), e.isLive(_redo)), (false, false));
+
+        e.letGo();
+        await e.until(
+          () => e.open != start && find.text(busy).evaluate().isEmpty,
+          'the work to land',
+        );
+        expect(e.isLive(_undo), isTrue);
+        await e.close();
+      });
+    }
+  });
+
+  // One of the two would be dropped, possibly after seconds of work (#115).
+  group('Flatten does not start while', () {
+    for (final (name, at, ask, busy, says)
+        in <(String, _Step, Future<void> Function(_Editor), String, String)>[
+          (
+            'an object is filled',
+            _Step.fill,
+            (e) => removeObject(e, fill: true),
+            en.fillingBackground,
+            en.objectFilled,
+          ),
+          (
+            'a background is removed',
+            _Step.cutOut,
+            cutOutFromPanel,
+            en.removingBackground,
+            en.backgroundRemovedWith(engineName),
+          ),
+        ]) {
+      testWidgets(name, (tester) async {
+        final e = await _Editor.mount(
+          tester,
+          twoPhotos,
+          newPhoto: newPhoto,
+          at: at,
+        );
+        await ask(e);
+        await e.untilHeld();
+        await flatten(e);
+        await e.rounds(20);
+        expect(e.toasts, [busy]);
+        expect(e.open, e.loaded);
+
+        e.letGo();
+        await e.until(() => e.toasts.length == 2, 'the work to land');
+        expect(e.toasts, [busy, says]);
+        expect(
+          [for (final l in e.open.currentFrame.layers) l.id],
+          ['l_1', 'l_2'],
+        );
+        expect(e.open, isNot(e.loaded));
+        await e.close();
+      });
+    }
+  });
+
+  testWidgets('a second tap on Flatten while it runs says nothing', (
+    tester,
+  ) async {
+    final e = await _Editor.mount(
+      tester,
+      twoPhotos,
+      newPhoto: newPhoto,
+      at: _Step.storeBytes,
+    );
+    await flatten(e);
+    await e.untilHeld();
+    await flatten(e);
+    e.letGo();
+    final rounds = await e.until(
+      () => e.toasts.isNotEmpty,
+      'the merge to land',
+    );
+    await e.rounds(rounds + 10);
+    expect(e.toasts, [en.flattenedLayers(2)]);
+    expect(e.open.currentFrame.layers, hasLength(1));
+    await e.close();
+  });
+
+  // A stroke has no cover and is short, so they wait for it (#115).
+  group('behind a stroke that is still being written,', () {
+    Future<void> firstStroke(_Editor e) async {
+      await erase(e, y: 0.3);
+      await e.until(() => e.mask != null, 'the first stroke to land');
+    }
+
+    Future<void> secondStrokeHeld(_Editor e) async {
+      await erase(e, y: 0.7);
+      await e.untilHeld();
+    }
+
+    testWidgets('Undo takes back that stroke only, and Redo brings it back', (
+      tester,
+    ) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+        skip: 1,
+      );
+      await firstStroke(e);
+      final first = e.mask;
+      await secondStrokeHeld(e);
+      await e.tap(_undo);
+      expect(e.mask, first, reason: 'its turn has not come');
+
+      e.letGo();
+      final rounds = await e.until(() => e.canRedo, 'the undo to follow');
+      await e.rounds(rounds + 10);
+      expect(e.masks.saved, hasLength(2));
+      expect(e.mask, first);
+
+      await e.tap(_redo);
+      expect(e.mask, e.masks.saved.last);
+      final mask = await e.readMask();
+      expect(mask.rowMin(0.3), lessThan(16), reason: 'the first stroke');
+      expect(mask.rowMin(0.7), lessThan(16), reason: 'the second stroke');
+      expect(e.toasts, isEmpty);
+      await e.close();
+    });
+
+    testWidgets('Redo has nothing left to bring back', (tester) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+        skip: 1,
+      );
+      await firstStroke(e);
+      await e.tap(_undo);
+      expect(e.mask, isNull);
+      await secondStrokeHeld(e);
+      await e.tap(_redo);
+
+      e.letGo();
+      final rounds = await e.until(
+        () => e.masks.saved.length == 2,
+        'the second stroke to be saved',
+      );
+      await e.rounds(rounds + 10);
+      expect(e.mask, e.masks.saved.last);
+      expect(e.canRedo, isFalse);
+      final mask = await e.readMask();
+      expect(mask.rowMin(0.7), lessThan(16), reason: 'the second stroke');
+      expect(mask.rowMin(0.3), 255, reason: 'the undone stroke');
+      await e.close();
+    });
+
+    testWidgets('Undo leaves a project that was opened meanwhile alone', (
+      tester,
+    ) async {
+      final e = await _Editor.mount(
+        tester,
+        alpha,
+        newPhoto: newPhoto,
+        at: _Step.maskSave,
+      );
+      e.controller.rename('Alpha 1');
+      await tester.pump();
+      await erase(e);
+      await e.untilHeld();
+      await e.tap(_undo);
+
+      e.controller.loadProject(beta());
+      e.controller.addTextLayer();
+      await tester.pump();
+      final left = e.open;
+      expect(left.currentFrame.layers, hasLength(2));
+      e.letGo();
+      await e.until(() => e.masks.saved.isNotEmpty, 'the stroke to be saved');
+      await e.rounds(10);
+      expect(e.open, left);
+      await e.close();
+    });
+  });
 
   // Work that ends badly under a sheet the user is still looking at (#106).
   group('the sheet that is still open:', () {
@@ -1126,6 +1569,14 @@ void main() {
             en.fillingBackground,
             en.undoRemoval,
           ),
+          (
+            'layers are merged',
+            _Step.storeBytes,
+            twoPhotos,
+            flatten,
+            en.mergingLayers,
+            en.removeBackground,
+          ),
         ]) {
       testWidgets(name, (tester) async {
         final e = await _Editor.mount(tester, from, newPhoto: newPhoto, at: at);
@@ -1140,7 +1591,9 @@ void main() {
         // The panel's button. Remove object left the panel on its own tab.
         e.controller.setTool(EditorTool.cutout);
         await tester.pump();
-        if (at != _Step.resample) await e.tap(find.text(en.background));
+        if (at == _Step.segmentAt || at == _Step.fill) {
+          await e.tap(find.text(en.background));
+        }
         await e.tap(find.text(button));
         expect(find.text(en.removingBackground), findsNothing);
         expect(e.toasts, [busy]);
@@ -1158,6 +1611,18 @@ void main() {
 
 /// Past the 800 ms autosave debounce.
 const _pastSaveDelay = Duration(seconds: 1);
+
+/// The top bar's buttons.
+final _undo = find.widgetWithIcon(IconButton, Icons.undo);
+final _redo = find.widgetWithIcon(IconButton, Icons.redo);
+
+extension on AlphaMask {
+  /// The least alpha in the row nearest to [y] of the height: a stroke is only
+  /// about three pixels wide.
+  int rowMin(double y) => [
+    for (var x = 0; x < width; x++) at(x, (y * height).round()),
+  ].reduce((a, b) => a < b ? a : b);
+}
 
 /// The left of the photo kept and a small blob of clutter on its right, with
 /// nothing between them: a tap on the blob is a removal that needs no model.
@@ -1319,8 +1784,17 @@ class _Editor {
 
   Project get open => container.read(editorControllerProvider).project;
 
+  bool get canRedo => controller.canRedo;
+
+  bool isLive(Finder button) =>
+      tester.widget<IconButton>(button).onPressed != null;
+
   /// The mask of the open project's `l_1`.
   String? get mask => maskOf('l_1');
+
+  /// The pixels of [mask].
+  Future<AlphaMask> readMask() async =>
+      (await tester.runAsync(() => masks.load(mask!)))!;
 
   String? maskOf(String id) => open.currentFrame.layers
       .whereType<ImageLayer>()
@@ -1341,9 +1815,11 @@ class _Editor {
   }
 
   /// The screen position [x], [y] (0 to 1) of the way across Alpha's photo:
-  /// 880 canvas units square, in the middle.
-  Offset onPhoto(double x, double y) =>
-      onCanvas(const Offset(100, 100) + Offset(x, y) * 880);
+  /// 880 of 1080 canvas units square, in the middle, whatever the canvas was
+  /// resized to.
+  Offset onPhoto(double x, double y) => onCanvas(
+    (const Offset(100, 100) + Offset(x, y) * 880) * (open.canvasWidth / 1080),
+  );
 
   Future<void> tap(Finder finder) async {
     await tester.ensureVisible(finder);

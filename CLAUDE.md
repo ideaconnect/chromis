@@ -986,6 +986,26 @@ user asks - before the first `await`, and before it waits in a queue - and asks
 it toasts. Only the `finally` blocks go by `mounted`, because the busy overlay
 has to come down either way. One id per screen is not enough: a project can be
 loaded into the mounted editor and worked on there.
+
+**The same document is not enough: the layer has to be the one the work read**
+(#115). An Undo does not change `loadId`, so a late result brought back what the
+user had just undone, and cleared Redo. So right before a result is applied,
+after its last `await`, it is compared with what the work started from:
+
+- a stroke, an object removal and a fill compare the photo and the mask
+  (`_sameBase`), and are dropped without a toast;
+- a cut-out compares the photo only, since it replaces the mask, and says that
+  it failed;
+- a merge compares its source layers by value and in order (`_sameLayers`), and
+  says that it failed;
+- Resize image compares each photo and its mask in the controller
+  (`ResampledPhoto.fromAsset` and `fromMask`), and leaves a changed one alone.
+
+That is the safety net. Undo and Redo should not need it: they are off under
+every cover on the canvas, a cut-out's included (`_covered`), and no merge
+starts there either, so a tap cannot cost seconds of work. A stroke has no
+cover, so both always go through `_strokeLock`: Undo takes back the stroke that
+is still being written, not the edit before it.
 `test/editor/late_result_test.dart` holds all of it.
 
 Three GC rules that are easy to break:
