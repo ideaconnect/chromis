@@ -1017,10 +1017,30 @@ autosave, a deleted project came back with it, and deleting any project ran
 The list on those screens is refreshed only when an editor is disposed, which is
 after the transition out of it, so **a tile's `Project` can be the one from
 before the session**. Open a project through `openProject`
-(`features/home/project_open.dart`), which reads the file. That read is only
-right because the editor starts its last write before anyone can tap a tile (on
-the pop and when the menu opens), and because `ProjectRepository` queues the
-writes of one project and lets `load` and `delete` wait for them.
+(`features/home/project_open.dart`), which asks the repository for it. That
+answer is only right because the editor starts its last write before anyone can
+tap a tile (on the pop and when the menu opens), and because `ProjectRepository`
+queues the writes of one project and lets `load` and `delete` wait for them.
+
+**What could not be written belongs to `ProjectRepository`, not to the screen
+that saved it** (#114). The editor used to keep a failed snapshot and try it
+again every 5 s, also after the user had left. The first try that worked brought
+a deleted project back, or wrote over the newer edits of a reopened one. Now a
+`save()` that fails leaves its snapshot in the repository, the newest one per
+project, and the repository tries it until it lands, a newer save lands, or the
+project is deleted. Its callers - the editor's autosave, Rename, and Home's
+first save of a photo or a collage - keep nothing and repeat nothing; telling
+the user is all that is left to them.
+
+So **every read of projects has to know the ones that wait**, also the next one
+somebody adds: `load` and `list` answer with them, `sweepOrphanAssets` counts
+their photos and masks (deleting another project is how the user makes room), and
+`delete` drops them, after its wait for the write in flight. A try that lands
+later changes nothing in the list, so nobody refreshes Home for it. `duplicate`
+is the one write that is not kept: every call makes a new id, and three taps on
+a full disk would turn into three copies later. Tests make the disk fail with
+`test/support/test_disk.dart`, below the queue; a `save` override that throws
+never reaches any of this.
 
 ### Ads and consent
 

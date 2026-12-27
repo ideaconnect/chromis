@@ -215,6 +215,13 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   While a write of the same project is in flight (#98): a second save waits and
   wins, `load` returns what is being written, `delete` leaves nothing behind, and
   a save that fails tells its caller without failing the one behind it.
+  After a write that failed (#114, `test/support/test_disk.dart`): a newer save
+  still being written when the next try is due is the only one that lands;
+  `delete` during a save that then fails leaves nothing, also with an older try
+  due meanwhile; the sweep keeps the photo and mask of the project that waits
+  until it is deleted; a `duplicate` that failed does not appear later, and one
+  of a waiting project has its unsaved edits; `list` has them also when the try
+  lands while it reads.
 - **`load_is_not_an_edit_test.dart`** - the real `EditorScreen` with a recording
   repository, already mounted when a project is loaded: loading another project
   saves nothing and the next edit is saved; the same for a project equal to the
@@ -231,14 +238,21 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   lands, an edit made during it is not lost at Back and is saved after the next
   pause when the user stays in the editor (#107), and a drag starts no second
   write before it pauses.
+  After an autosave failed on a full disk (#114): Delete on Home, and the
+  project does not come back once there is room, whether the write failed before
+  Back or after it; opened again, it shows the unsaved edit and the next one is
+  saved on top; Home lists the edit, also of a new project without a file, while
+  the disk is still full, and it is saved later; Rename on Home keeps the new
+  name and the edit, with room before or only after it; more edits in the open
+  editor give one message and one write, with the newest.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
   editor on a new project and saves nothing. From the editor it replaces that
   editor (one Back is Home) and the new project's first edit is saved once; the
-  previous project's last edit, still pending after two failed saves (the
-  debounce's and the one opening the menu starts), reaches the repository, and a
-  mask file it shares between two layers stays on disk after an erase stroke on
-  one of them (a real stroke on real PNGs).
+  previous project's last edit, unsaved because the disk is full, reaches the
+  disk later beside an unsaved edit of the new project (a real repository,
+  #114), and a mask file it shares between two layers stays on disk after an
+  erase stroke on one of them (a real stroke on real PNGs).
 - **`settings_store_test.dart`** - `SettingsStore(baseDir: tmp)`: onboardingSeen
   default false→persist true; segmentationModelId null→persist; proEntitled;
   corrupt `settings.json` → treated as `{}` (never throws).
