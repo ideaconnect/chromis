@@ -677,12 +677,20 @@ void main() {
 
         if (roomFirst) disk.full = false;
         // Home lets the error of a rename that cannot be saved through (#116),
-        // and uncaught it would end the test.
+        // and uncaught it would end the test. An error of the steps themselves
+        // comes out of [renamed].
         final uncaught = <Object>[];
-        await runZonedGuarded(
-          () => renameOnHome(tester, 'Beta'),
-          (error, _) => uncaught.add(error),
+        final renamed = Completer<void>();
+        unawaited(
+          runZonedGuarded(
+            () => renameOnHome(
+              tester,
+              'Beta',
+            ).then(renamed.complete, onError: renamed.completeError),
+            (error, _) => uncaught.add(error),
+          ),
         );
+        await renamed.future;
         expect(uncaught, [if (!roomFirst) isA<FileSystemException>()]);
         disk.full = false;
         await playRetries(tester);
