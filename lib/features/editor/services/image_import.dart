@@ -17,42 +17,64 @@ class ImageImportService {
 
   final ImagePicker _picker;
 
+  /// Set while the system picker is open.
+  bool _picking = false;
+
   static const double _maxDimension = kMaxPhotoSide + 0.0;
   static const int _quality = 92;
 
-  /// Returns the stored asset path, or null if the user cancelled.
+  /// Returns the stored asset path, or null if the user cancelled or a picker
+  /// is open already.
   Future<String?> pickFromGallery() => _pickAndStore(ImageSource.gallery);
 
   Future<String?> pickFromCamera() => _pickAndStore(ImageSource.camera);
 
   /// Picks up to [limit] photos in one go and stores them, returning their
   /// asset paths in pick order. Used to fill a whole Photo Grid from a single
-  /// trip to the gallery; returns an empty list if the user cancels.
+  /// trip to the gallery; returns an empty list if the user cancels or a picker
+  /// is open already.
   Future<List<String>> pickMultipleFromGallery({int? limit}) async {
-    final picked = await _picker.pickMultiImage(
-      maxWidth: _maxDimension,
-      maxHeight: _maxDimension,
-      imageQuality: _quality,
-      limit: limit,
-      requestFullMetadata: false,
+    final picked = await _onePick(
+      () => _picker.pickMultiImage(
+        maxWidth: _maxDimension,
+        maxHeight: _maxDimension,
+        imageQuality: _quality,
+        limit: limit,
+        requestFullMetadata: false,
+      ),
     );
     final stored = <String>[];
-    for (final file in picked) {
+    for (final file in picked ?? const <XFile>[]) {
       stored.add(await storeXFile(file));
     }
     return stored;
   }
 
   Future<String?> _pickAndStore(ImageSource source) async {
-    final picked = await _picker.pickImage(
-      source: source,
-      maxWidth: _maxDimension,
-      maxHeight: _maxDimension,
-      imageQuality: _quality,
-      requestFullMetadata: false,
+    final picked = await _onePick(
+      () => _picker.pickImage(
+        source: source,
+        maxWidth: _maxDimension,
+        maxHeight: _maxDimension,
+        imageQuality: _quality,
+        requestFullMetadata: false,
+      ),
     );
     if (picked == null) return null;
     return storeXFile(picked);
+  }
+
+  /// Runs [pick] unless the system picker is open already, and answers null
+  /// then. `image_picker` has one pending slot for every kind of pick: a second
+  /// call fails with `already_active`, although the first one is fine (#116).
+  Future<T?> _onePick<T>(Future<T> Function() pick) async {
+    if (_picking) return null;
+    _picking = true;
+    try {
+      return await pick();
+    } finally {
+      _picking = false;
+    }
   }
 
   /// Pastes an image from the system clipboard, if any. Returns the stored asset

@@ -213,6 +213,10 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   back that stroke only and Redo brings it back, and neither reaches a project
   opened meanwhile. Flatten does not start during a fill or a cut-out, and a
   second tap on it says nothing (#115).
+- **`image_import_test.dart`** - `ImageImportService` with a fake system picker:
+  while it is open, for one photo or for several, another pick does not ask for
+  it and comes back empty; after a pick that threw, the next one asks again and
+  its error comes through (#116).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:
@@ -225,12 +229,20 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   wins, `load` returns what is being written, `delete` leaves nothing behind, and
   a save that fails tells its caller without failing the one behind it.
   After a write that failed (#114, `test/support/test_disk.dart`): a newer save
-  still being written when the next try is due is the only one that lands;
-  `delete` during a save that then fails leaves nothing, also with an older try
+  still being written when the next try is due is the only one that lands, and
+  a `load` asked meanwhile waits for it; `delete` during a save that then fails leaves nothing, also with an older try
   due meanwhile; the sweep keeps the photo and mask of the project that waits
   until it is deleted; a `duplicate` that failed does not appear later, and one
   of a waiting project has its unsaved edits; `list` has them also when the try
   lands while it reads.
+- **`new_project_persists_test.dart`** - the Home start flows that fill a project
+  before the editor mounts, with a stub import and a recording repository. "Open
+  a photo" saves before the editor is there; a cancelled pick saves nothing,
+  opens no editor and says nothing. A pick that throws is reported and opens no
+  editor; a first save that throws is reported and the editor opens all the
+  same. A new Photo Grid: a pick that throws is reported and opens the empty
+  collage, a cancelled one opens it without a message, and a failed first save is
+  reported with the editor open (#116).
 - **`load_is_not_an_edit_test.dart`** - the real `EditorScreen` with a recording
   repository, already mounted when a project is loaded: loading another project
   saves nothing and the next edit is saved; the same for a project equal to the
@@ -254,6 +266,11 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   the disk is still full, and it is saved later; Rename on Home keeps the new
   name and the edit, with room before or only after it; more edits in the open
   editor give one message and one write, with the newest.
+  What Home saves itself on a full disk (#116): a Rename, on Home or in All
+  projects, says so only when it failed and lists the new name at once, also on
+  Home when All projects was left before the write failed. "Open a photo" opens
+  the editor, and the project is saved later without an edit, also after Back to
+  Home, which lists it meanwhile.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
   editor on a new project and saves nothing. From the editor it replaces that

@@ -16,9 +16,9 @@ import '../../core/models/project.dart';
 import '../../core/rendering/canvas_geometry.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/theme/app_typography.dart';
-import '../../core/widgets/name_prompt.dart';
 import '../../core/widgets/on_screen_only.dart';
 import '../../core/widgets/responsive_center.dart';
+import '../../core/widgets/sm_toast.dart';
 import '../../l10n/app_localizations.dart';
 import '../about/about_data.dart';
 import '../ads/ads_service.dart';
@@ -29,6 +29,7 @@ import '../go_pro/iap.dart';
 import '../grid/widgets/grid_setup_sheet.dart';
 import 'project_delete.dart';
 import 'project_open.dart';
+import 'project_rename.dart';
 import 'project_repository.dart';
 import 'widgets/app_drawer.dart';
 import 'widgets/new_project_sheet.dart';
@@ -96,7 +97,14 @@ class HomeScreen extends ConsumerWidget {
           .read(imageImportServiceProvider)
           .pickMultipleFromGallery(limit: cellIds.length);
     } catch (_) {
-      picked = const []; // permission denied / no picker: open it empty
+      picked = const []; // permission denied, no picker, no room: open it empty
+      if (context.mounted) {
+        showSmToast(
+          context,
+          AppLocalizations.of(context).importPhotoFailed,
+          ok: false,
+        );
+      }
     }
     for (var i = 0; i < picked.length && i < cellIds.length; i++) {
       controller.addPhotoToCell(
@@ -111,14 +119,29 @@ class HomeScreen extends ConsumerWidget {
     // mounted - so backing straight out of a fresh collage used to lose it,
     // photos and all. An empty collage is still left unsaved, like a blank
     // canvas: nothing has been chosen yet.
-    if (picked.isNotEmpty) await _persist(ref);
+    if (!context.mounted) return;
+    if (picked.isNotEmpty) await _persist(context, ref);
     if (context.mounted) unawaited(context.pushNamed(Routes.editor));
   }
 
-  /// Saves whatever the editor currently holds and refreshes Home's list.
-  Future<void> _persist(WidgetRef ref) async {
+  /// Saves whatever the editor currently holds and refreshes Home's list. A
+  /// save that fails does not keep the user out of the editor: the repository
+  /// tries it again (#114), so it is only reported here.
+  Future<void> _persist(BuildContext context, WidgetRef ref) async {
     final project = ref.read(editorControllerProvider).project;
-    await ref.read(projectRepositoryProvider).save(project);
+    try {
+      await ref.read(projectRepositoryProvider).save(project);
+    } catch (_) {
+      if (context.mounted) {
+        showSmToast(
+          context,
+          AppLocalizations.of(context).saveRetrying,
+          ok: false,
+        );
+      }
+    }
+    // Also after a failed save: the list has the project as it waits, and a
+    // later try that lands refreshes nothing.
     ref.invalidate(savedProjectsProvider);
   }
 
@@ -129,11 +152,19 @@ class HomeScreen extends ConsumerWidget {
     try {
       path = await ref.read(imageImportServiceProvider).pickFromGallery();
     } catch (_) {
-      path = null;
+      if (context.mounted) {
+        showSmToast(
+          context,
+          AppLocalizations.of(context).importPhotoFailed,
+          ok: false,
+        );
+      }
+      return;
     }
     if (path == null || !context.mounted) return;
     final l10n = AppLocalizations.of(context);
     final pixels = await decodeImageSize(path);
+    if (!context.mounted) return;
     final w = pixels?.width.round() ?? 1080;
     final h = pixels?.height.round() ?? 1080;
     final project = Project.empty(
@@ -160,7 +191,7 @@ class HomeScreen extends ConsumerWidget {
     }
     // Same reason as the collage: the photo was placed before the editor
     // mounted, so nothing would have saved it if the user simply went back.
-    await _persist(ref);
+    await _persist(context, ref);
     if (context.mounted) unawaited(context.pushNamed(Routes.editor));
   }
 
@@ -169,26 +200,6 @@ class HomeScreen extends ConsumerWidget {
     WidgetRef ref,
     Project project,
   ) => confirmAndDeleteProject(context, ref, project);
-
-  /// Renames a saved project in place: dialog → load → copyWith(name) → save.
-  Future<void> _renameProject(
-    BuildContext context,
-    WidgetRef ref,
-    Project p,
-  ) async {
-    final l10n = AppLocalizations.of(context);
-    final name = await promptName(
-      context,
-      title: l10n.renameProject,
-      initial: p.name,
-      hint: l10n.projectNameHint,
-    );
-    if (name == null) return;
-    final repo = ref.read(projectRepositoryProvider);
-    final current = await repo.load(p.id) ?? p;
-    await repo.save(current.copyWith(name: name, updatedAt: DateTime.now()));
-    ref.invalidate(savedProjectsProvider);
-  }
 
   /// Saves a deep copy (`<name> copy`, fresh ids, shared asset files).
   Future<void> _duplicateProject(
@@ -334,7 +345,7 @@ class HomeScreen extends ConsumerWidget {
                               project: p,
                               radius: tokens.radiusCard,
                               onTap: () => openProject(context, ref, p),
-                              onRename: () => _renameProject(context, ref, p),
+                              onRename: () => renameProject(context, ref, p),
                               onDuplicate: () =>
                                   _duplicateProject(context, ref, p),
                               onDelete: () => _deleteProject(context, ref, p),
