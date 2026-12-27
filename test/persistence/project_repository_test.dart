@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,13 +10,16 @@ import 'package:chromis/core/models/project.dart';
 import 'package:chromis/features/home/project_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/test_disk.dart';
+
 /// Persistence contract for [ProjectRepository]: manifests round-trip through
 /// disk, corrupt manifests are quarantined rather than crashing the list (and
 /// un-quarantined once they parse again), a duplicate re-ids the document while
 /// sharing its photos but OWNING its masks, and the orphan sweep only reclaims
 /// unreferenced assets - reading quarantined manifests rather than giving up on
-/// them. Writes of one project queue, and a load or a delete waits for them. All
-/// paths use a per-test temp dir, dart:io only.
+/// them. Writes of one project queue, and a load or a delete waits for them. A
+/// project that could not be written waits in memory, where every read finds it,
+/// and is tried again (#114). All paths use a per-test temp dir, dart:io only.
 void main() {
   // Layers construct dart:ui values (Color/Offset/Rect) as defaults.
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -578,6 +582,198 @@ void main() {
 
       expect(await repo.load('p'), isNull);
       expect(projectsDirOf(base).listSync(), isEmpty);
+    });
+  });
+
+  group('after a write that failed', () {
+    const retryDelay = Duration(milliseconds: 20);
+
+    /// Several tries later.
+    Future<void> pastRetries() => Future<void>.delayed(retryDelay * 8);
+
+    late Directory base;
+    late TestDisk disk;
+    setUp(() {
+      base = freshTemp();
+      disk = TestDisk();
+    });
+
+    ProjectRepository repoOnDisk({Duration retry = retryDelay}) =>
+        ProjectRepository(
+          baseDir: base,
+          writeFile: disk.write,
+          retryDelay: retry,
+        );
+
+    /// Saves [project] on a full disk.
+    Future<void> saveUnwritten(ProjectRepository repo, Project project) async {
+      disk.full = true;
+      await expectLater(
+        repo.save(project),
+        throwsA(isA<FileSystemException>()),
+      );
+    }
+
+    /// A photo and a mask that [id] uses, both on disk.
+    (Project, List<File>) withAssets(String id) {
+      final assets = Directory('${projectsDirOf(base).path}/assets')
+        ..createSync();
+      final files = [
+        for (final kind in ['img', 'mask'])
+          File('${assets.path}/${kind}_$id.png')..writeAsBytesSync([1]),
+      ];
+      final project = buildProject(
+        id: id,
+        frames: [
+          Frame(
+            id: '${id}_f0',
+            layers: [
+              ImageLayer(
+                id: '${id}_l0',
+                name: 'Photo',
+                assetPath: files.first.path,
+                maskPath: files.last.path,
+              ),
+            ],
+          ),
+        ],
+      );
+      return (project, files);
+    }
+
+    test('a newer save that is being written when the next try is due is the '
+        'only one that lands', () async {
+      final repo = repoOnDisk();
+      await saveUnwritten(repo, buildProject(id: 'p', name: 'old'));
+
+      disk.full = false;
+      final hold = disk.hold = Completer<void>();
+      final newer = repo.save(buildProject(id: 'p', name: 'new'));
+      await pastRetries();
+      expect(disk.landed, isEmpty, reason: 'held');
+      hold.complete();
+      await newer;
+      await pastRetries();
+
+      expect(disk.landed.map((p) => p.name), ['new']);
+      expect((await repo.load('p'))?.name, 'new');
+    });
+
+    test('delete() during a save that then fails leaves nothing', () async {
+      final repo = repoOnDisk();
+      await repo.save(buildProject(id: 'p', name: 'old'));
+      disk.landed.clear();
+
+      final hold = disk.hold = Completer<void>();
+      final failed = expectLater(
+        repo.save(buildProject(id: 'p', name: 'new')),
+        throwsA(isA<FileSystemException>()),
+      );
+      final deleted = repo.delete('p');
+      disk.full = true;
+      hold.complete();
+      await failed;
+      await deleted;
+      disk.full = false;
+      await pastRetries();
+
+      expect(await repo.load('p'), isNull);
+      expect(await repo.list(), isEmpty);
+      expect(disk.landed, isEmpty);
+    });
+
+    test('delete() leaves nothing either when an older try is due during that '
+        'save', () async {
+      final repo = repoOnDisk();
+      await saveUnwritten(repo, buildProject(id: 'p', name: 'old'));
+
+      final hold = disk.hold = Completer<void>();
+      final failed = expectLater(
+        repo.save(buildProject(id: 'p', name: 'new')),
+        throwsA(isA<FileSystemException>()),
+      );
+      final deleted = repo.delete('p');
+      await pastRetries(); // queued behind the save, as delete() is
+      hold.complete();
+      await failed;
+      disk.full = false;
+      await deleted;
+      await pastRetries();
+
+      expect(await repo.load('p'), isNull);
+      expect(disk.landed, isEmpty);
+    });
+
+    test('the sweep keeps the photo and the mask of the project that waits, '
+        'until it is deleted', () async {
+      final repo = repoOnDisk(retry: const Duration(minutes: 1));
+      final (project, files) = withAssets('p');
+      await saveUnwritten(repo, project);
+
+      expect(await repo.sweepOrphanAssets(minAge: Duration.zero), 0);
+      expect(files.map((f) => f.existsSync()), [true, true]);
+
+      await repo.delete('p');
+      expect(await repo.sweepOrphanAssets(minAge: Duration.zero), 2);
+      expect(files.map((f) => f.existsSync()), [false, false]);
+    });
+
+    test(
+      'a duplicate() that could not be written does not appear later',
+      () async {
+        final repo = repoOnDisk();
+        await repo.save(buildProject(id: 'src'));
+
+        disk.full = true;
+        for (var tap = 0; tap < 3; tap++) {
+          await expectLater(
+            repo.duplicate('src', now: DateTime.utc(2026, 7, 22, 12, tap)),
+            throwsA(isA<FileSystemException>()),
+          );
+        }
+        disk.full = false;
+        await pastRetries();
+
+        expect((await repo.list()).map((p) => p.id), ['src']);
+        expect(disk.landed.map((p) => p.id), ['src']);
+      },
+    );
+
+    test('duplicate() copies the edits that are not on disk yet', () async {
+      final repo = repoOnDisk(retry: const Duration(minutes: 1));
+      await repo.save(buildProject(id: 'src', name: 'old'));
+      await saveUnwritten(repo, buildProject(id: 'src', name: 'new'));
+
+      disk.full = false;
+      final copy = await repo.duplicate('src');
+
+      expect(copy?.name, 'new copy');
+      expect(disk.landed.last, copy);
+      await repo.delete('src'); // or its next try outlives the test
+    });
+
+    test('list() has the edits of a try that lands while it reads', () async {
+      // The write that lands leaves the file alone, so list() finds the old
+      // version there, as it does when it read the file a moment earlier.
+      final repo = ProjectRepository(
+        baseDir: base,
+        writeFile: (_, _) async {
+          if (disk.full) throw const FileSystemException('disk full');
+        },
+      );
+      File('${projectsDirOf(base).path}/p.json').writeAsStringSync(
+        jsonEncode(buildProject(id: 'p', name: 'old').toJson()),
+      );
+      await saveUnwritten(repo, buildProject(id: 'p', name: 'new'));
+
+      disk.full = false;
+      final listing = repo.list();
+      var read = false;
+      unawaited(listing.whenComplete(() => read = true));
+      await repo.save(buildProject(id: 'p', name: 'new'));
+      expect(read, isFalse, reason: 'it landed during the reading');
+
+      expect((await listing).single.name, 'new');
     });
   });
 }

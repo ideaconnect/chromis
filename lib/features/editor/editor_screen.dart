@@ -224,16 +224,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Timer? _saveTimer;
 
-  /// The newest snapshot that is not on disk yet. Kept until its write lands.
+  /// The newest snapshot that [ProjectRepository] has not been given yet. One
+  /// that it cannot write stays with it, not here (#114).
   Project? _pendingSave;
-
-  /// The snapshot of the last write started, while that write is in flight.
-  Project? _writing;
 
   /// The last write started, settled or not. It never fails.
   Future<void> _lastWrite = Future<void>.value();
 
-  /// Something reached disk, so Home's Recent list needs one refresh on exit.
+  /// Something was given to [ProjectRepository], so Home's Recent list needs one
+  /// refresh on exit - also when the write failed, since the list shows what is
+  /// still waiting to be written.
   bool _homeDirty = false;
 
   /// Whether the "couldn't save" toast has already been shown this session.
@@ -326,8 +326,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     });
   }
 
-  /// Starts the write of the pending snapshot, unless it is running already,
-  /// and returns the last write started.
+  /// Hands the pending snapshot to [ProjectRepository], if there is one, and
+  /// returns the last write started.
   ///
   /// Besides the debounce, every way out of the editor calls this at its start:
   /// a pop, and the menu opening. dispose() alone is too late, because it runs
@@ -340,28 +340,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Future<void> _flushSave() {
     final project = _pendingSave;
     final repo = _repo;
-    if (project != null && repo != null && !identical(project, _writing)) {
-      _writing = project;
+    if (project != null && repo != null) {
+      _pendingSave = null;
+      _homeDirty = true;
       _lastWrite = _write(repo, project);
     }
     return _lastWrite;
   }
 
-  /// Writes [project], which stays the pending snapshot until it has landed.
+  /// Saves [project], and says so when that fails.
   ///
-  /// This used to be a sync `void` that cleared `_pendingSave` and then dropped
-  /// the `save()` future on the floor. `ProjectRepository.save` rethrows, and
-  /// there is no zone guard or crash reporter in the app, so a full disk lost
-  /// the snapshot AND said nothing - no toast, no retry, no diagnostics.
+  /// Saying so is all there is to do here. [ProjectRepository.save] keeps the
+  /// snapshot and tries it again, also after this editor is gone. A retry of the
+  /// editor's own went on after Back, where it brought a deleted project back
+  /// and wrote over the edits of a reopened one (#114).
+  ///
+  /// The error must not be dropped: there is no zone guard or crash reporter in
+  /// the app, so a full disk would say nothing at all.
   Future<void> _write(ProjectRepository repo, Project project) async {
-    var landed = false;
     try {
       await repo.save(project.copyWith(updatedAt: DateTime.now()));
-      landed = true;
-      _homeDirty = true;
     } catch (error, stack) {
-      // The snapshot stays pending, so the next tick retries it; a newer edit
-      // supersedes it, which is also correct.
       FlutterError.reportError(
         FlutterErrorDetails(
           exception: error,
@@ -370,21 +369,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           context: ErrorDescription('autosaving the project'),
         ),
       );
-      _saveTimer?.cancel();
-      _saveTimer = Timer(const Duration(seconds: 5), () {
-        unawaited(_flushSave());
-      });
-      // Once per session: repeating it every 5s would bury the canvas.
+      // Once per session: repeating it at every edit would bury the canvas.
       if (mounted && !_saveErrorToasted) {
         _saveErrorToasted = true;
         _toast(_l10n.saveRetrying, ok: false);
       }
     }
-    if (!identical(_writing, project)) return; // a newer write has started
-    _writing = null;
-    // Only now is it safe to forget - and only if no newer edit arrived while
-    // the write was in flight.
-    if (landed && identical(_pendingSave, project)) _pendingSave = null;
   }
 
   @override

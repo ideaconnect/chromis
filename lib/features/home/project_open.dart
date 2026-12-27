@@ -12,11 +12,12 @@ import 'project_repository.dart';
 /// Opens a saved project in the editor. Shared by the Home "Recent" grid and
 /// the "All projects" screen.
 ///
-/// Reads the project from disk. [listed], the copy behind the tile, can be the
-/// project as it was before the last editing session: the list is refreshed
-/// only when an editor is disposed, which is after the transition out of it.
-/// Opening that copy lost the session, because the next autosave wrote it over
-/// the file (#98). It is only used when the file is missing or unreadable.
+/// Asks the repository for the project: its file, or the edits that could not be
+/// written yet (#114). [listed], the copy behind the tile, can be the project as
+/// it was before the last editing session: the list is refreshed only when an
+/// editor is disposed, which is after the transition out of it. Opening that
+/// copy lost the session, because the next autosave wrote it over the file
+/// (#98). It is only used when the file is missing or unreadable.
 Future<void> openProject(
   BuildContext context,
   WidgetRef ref,

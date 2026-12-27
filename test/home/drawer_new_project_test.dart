@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:chromis/app/router.dart';
@@ -23,6 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/surface.dart';
+import '../support/test_disk.dart';
 
 /// "New project" in the side menu, from Home and from the editor (#99).
 ///
@@ -54,9 +56,18 @@ void main() {
     }
   }
 
+  /// Settles until [done], for real files: how long those take is not ours.
+  Future<void> settleUntil(WidgetTester tester, bool Function() done) async {
+    for (var i = 0; i < 100 && !done(); i++) {
+      await settle(tester);
+    }
+    expect(done(), isTrue, reason: 'still waiting');
+    await settle(tester);
+  }
+
   Future<ProviderContainer> pumpApp(
     WidgetTester tester,
-    _RecordingRepo repo, {
+    ProjectRepository repo, {
     MaskStore? masks,
   }) async {
     setSurface(tester, const Size(412, 915));
@@ -175,27 +186,47 @@ void main() {
   testWidgets('the last edit of the project left behind is still saved', (
     tester,
   ) async {
-    // Two saves fail, the debounce's and the one that opening the menu starts,
-    // so the edit is still pending when the new project is loaded. Without that
-    // the menu writes it and there is nothing left to lose.
-    final repo = _RecordingRepo([_project('a', 'Alpha')])..failures = 2;
-    final container = await pumpApp(tester, repo);
-    await openFromHome(tester, 'Alpha');
-    container
-        .read(editorControllerProvider.notifier)
-        .addTextLayer(text: 'last');
+    // The disk is full, so the edit is still unsaved when the new project is
+    // loaded. Without that there is nothing left to lose. It is the repository
+    // that keeps it and tries again, so this one is real.
+    final tmp = Directory.systemTemp.createTempSync('chromis_drawer');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    File('${tmp.path}/projects/a.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(jsonEncode(_project('a', 'Alpha').toJson()));
+    final disk = TestDisk()..full = true;
+    final container = await pumpApp(
+      tester,
+      ProjectRepository(baseDir: tmp, writeFile: disk.write),
+    );
+    final controller = container.read(editorControllerProvider.notifier);
+    final alpha = find.widgetWithText(ProjectTile, 'Alpha');
+    await settleUntil(tester, () => alpha.evaluate().isNotEmpty);
+    await tester.tap(alpha);
+    await settleUntil(tester, () => openDocument(container).id == 'a');
+    controller.addTextLayer(text: 'last');
     await tester.pump(pastSaveDelay);
     expect(tester.takeException(), isA<FileSystemException>());
-    expect(repo.saved, isEmpty);
 
     await newProjectFromMenu(tester);
-    expect(tester.takeException(), isA<FileSystemException>());
+    expect(tester.takeException(), isNull);
     expect(openDocument(container).id, isNewProject);
-    await tester.pump(pastSaveRetry);
+    // It waits beside an unsaved edit of the new project, not instead of it.
+    controller.addTextLayer(text: 'new');
+    await tester.pump(pastSaveDelay);
+    expect(tester.takeException(), isA<FileSystemException>());
+    expect(disk.landed, isEmpty);
 
-    expect(repo.saved.map((p) => [p.id, ..._texts(p)]), [
-      ['a', 'last'],
-    ]);
+    disk.full = false;
+    await tester.pump(pastSaveRetry);
+    await settleUntil(tester, () => disk.landed.length == 2);
+    expect(
+      disk.landed.map((p) => [p.id, ..._texts(p)]),
+      unorderedEquals([
+        ['a', 'last'],
+        [isNewProject, 'new'],
+      ]),
+    );
     await closeApp(tester);
   });
 
@@ -279,17 +310,8 @@ class _RecordingRepo implements ProjectRepository {
   final List<Project> projects;
   final List<Project> saved = [];
 
-  /// How many of the next saves throw, like a full disk.
-  int failures = 0;
-
   @override
-  Future<void> save(Project project) async {
-    if (failures > 0) {
-      failures--;
-      throw const FileSystemException('disk full');
-    }
-    saved.add(project);
-  }
+  Future<void> save(Project project) async => saved.add(project);
 
   @override
   Future<Project?> load(String id) async =>
