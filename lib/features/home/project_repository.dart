@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -13,11 +14,25 @@ import '../../core/persistence/atomic_file.dart';
 /// Persists [Project]s as JSON manifests under the app documents
 /// directory (`.../projects/<id>.json`). Image bytes are referenced by absolute
 /// path in the manifest (written by the import service), so they survive
-/// relaunches. Pass [baseDir] in tests to use a temp directory.
+/// relaunches.
+///
+/// It also owns what could not be written (#114). A snapshot whose [save]
+/// failed is kept here and tried again until it lands, whether or not the
+/// screen that saved it is still there, and every read of projects answers with
+/// it: "your edits are safe" is what the user was told.
+///
+/// Pass [baseDir] in tests to use a temp directory, [writeFile] for a disk that
+/// fails, and [retryDelay] to wait less for the next try.
 class ProjectRepository {
-  ProjectRepository({Directory? baseDir}) : _baseOverride = baseDir;
+  ProjectRepository({
+    Directory? baseDir,
+    this._writeFile = writeFileAtomically,
+    this._retryDelay = const Duration(seconds: 5),
+  }) : _baseOverride = baseDir;
 
   final Directory? _baseOverride;
+  final Future<void> Function(File target, String contents) _writeFile;
+  final Duration _retryDelay;
 
   Future<Directory> _dir() async {
     final base = _baseOverride ?? await getApplicationDocumentsDirectory();
@@ -31,6 +46,9 @@ class ProjectRepository {
   /// The last write queued for each project id, while it has not settled.
   final Map<String, Future<void>> _writes = {};
 
+  /// Per project id: the newest snapshot whose write failed, and its next try.
+  final Map<String, ({Project project, Timer retry})> _unsaved = {};
+
   /// Atomically replaces `<id>.json` (see [writeFileAtomically]). The editor
   /// autosaves on a debounce, so a mid-write kill must never leave a truncated
   /// manifest where the last good one was.
@@ -40,16 +58,58 @@ class ProjectRepository {
   /// temp over the target is exactly the corruption the atomic write exists to
   /// prevent. A write that fails reports to its own caller, and the one queued
   /// behind it runs all the same.
-  Future<void> save(Project project) {
-    final before = _writes[project.id] ?? Future<void>.value();
-    final write = before.then(
-      (_) => _write(project),
-      onError: (_) => _write(project),
-    );
-    _writes[project.id] = write;
-    return write.whenComplete(() {
-      if (identical(_writes[project.id], write)) _writes.remove(project.id);
+  ///
+  /// The caller of a save that failed has nothing to keep and nothing to repeat:
+  /// the snapshot waits here, and is written again every few seconds until it
+  /// lands, a newer save of the project does, or the project is deleted.
+  Future<void> save(Project project) =>
+      _queued(project.id, () => _writeOrKeep(project));
+
+  /// Runs [write] once the writes queued for [id] so far have settled.
+  Future<void> _queued(String id, Future<void> Function() write) {
+    final before = _writes[id] ?? Future<void>.value();
+    final queued = before.then((_) => write(), onError: (_) => write());
+    _writes[id] = queued;
+    return queued.whenComplete(() {
+      if (identical(_writes[id], queued)) _writes.remove(id);
     });
+  }
+
+  Future<void> _writeOrKeep(Project project) async {
+    try {
+      await _write(project);
+    } catch (_) {
+      _keep(project);
+      rethrow;
+    }
+    // Writes of one project run in the order of the calls, so whatever waited
+    // is older than what just landed.
+    _drop(project.id);
+  }
+
+  /// Makes [project] the snapshot that waits for the next try.
+  void _keep(Project project) {
+    _drop(project.id);
+    _unsaved[project.id] = (
+      project: project,
+      retry: Timer(_retryDelay, () => unawaited(_retry(project.id))),
+    );
+  }
+
+  void _drop(String id) => _unsaved.remove(id)?.retry.cancel();
+
+  Future<void> _retry(String id) async {
+    try {
+      await _queued(id, () async {
+        // Asked at its turn in the queue, not when the timer was set: a newer
+        // save may have landed since, or the project may be gone.
+        final unsaved = _unsaved[id];
+        if (unsaved != null) await _writeOrKeep(unsaved.project);
+      });
+    } catch (_) {
+      // Nobody asked for this one. The first failure was reported to the caller
+      // of save(), and the next try is set.
+    }
   }
 
   /// Settles when the writes queued for [id] so far have, failed or not.
@@ -63,18 +123,28 @@ class ProjectRepository {
 
   Future<void> _write(Project project) async {
     final dir = await _dir();
-    await writeFileAtomically(
-      _file(dir, project.id),
-      jsonEncode(project.toJson()),
-    );
+    await _writeFile(_file(dir, project.id), jsonEncode(project.toJson()));
   }
+
+  /// The snapshots waiting to be written, by project id.
+  Map<String, Project> _unsavedProjects() => {
+    for (final MapEntry(key: id, value: unsaved) in _unsaved.entries)
+      id: unsaved.project,
+  };
 
   /// All saved projects, most-recently-updated first. A manifest that fails to
   /// parse is quarantined (best-effort) to `<id>.json.corrupt` so it stops
   /// shadowing its id - a later [save] of the same project recovers the slot -
   /// and stays on disk for inspection. `*.tmp` / `*.corrupt` files are never
   /// listed.
+  ///
+  /// A project that could not be written is listed as it is in memory, also when
+  /// it has no file yet. A later try that lands therefore changes nothing in the
+  /// list, and nobody has to refresh it.
   Future<List<Project>> list() async {
+    // Taken before the files are read: one that lands during the reading may
+    // have been read from its file while that was still the old version.
+    final unsaved = _unsavedProjects();
     final dir = await _dir();
     final result = <Project>[];
     for (final entity in dir.listSync()) {
@@ -117,6 +187,9 @@ class ProjectRepository {
       }
       result.add(project);
     }
+    result
+      ..removeWhere((p) => unsaved.containsKey(p.id))
+      ..addAll(unsaved.values);
     DateTime key(Project p) => p.updatedAt ?? p.createdAt ?? DateTime.utc(1970);
     result.sort((a, b) => key(b).compareTo(key(a)));
     return result;
@@ -143,11 +216,14 @@ class ProjectRepository {
     }
   }
 
-  /// The saved project [id], or null when there is none. Throws when its
-  /// manifest does not parse. A write in flight is waited for, so this is what
-  /// the last [save] before the call wrote.
+  /// The project [id], or null when there is none. Throws when its manifest does
+  /// not parse. A write in flight is waited for, so this is what the last [save]
+  /// before the call was given: from the file, or from memory when it could not
+  /// be written.
   Future<Project?> load(String id) async {
     await _queuedWrites(id);
+    final unsaved = _unsaved[id];
+    if (unsaved != null) return unsaved.project;
     final dir = await _dir();
     final file = _file(dir, id);
     if (!file.existsSync()) return null;
@@ -174,6 +250,10 @@ class ProjectRepository {
   /// the photos they belong to, so copying them is the cheap half of the fix.
   ///
   /// Returns the copy, or null when the source manifest is missing/corrupt.
+  ///
+  /// Throws when the copy cannot be written, and is the one write that is not
+  /// kept for another try: every call makes a new id, so three taps on a full
+  /// disk would turn into three copies later.
   ///
   /// [copyLabel] is the word appended to the name; UI callers pass the
   /// localized one. It defaults to English so the repository stays usable (and
@@ -226,7 +306,7 @@ class ProjectRepository {
       updatedAt: at,
       frames: frames,
     );
-    await save(copy);
+    await _queued(copy.id, () => _write(copy));
     return copy;
   }
 
@@ -260,9 +340,12 @@ class ProjectRepository {
   }
 
   /// Deletes project [id] and the assets only it used. A write in flight is
-  /// waited for: its rename would put the manifest back.
+  /// waited for: its rename would put the manifest back. So would the next try
+  /// of a snapshot that is waiting, which is dropped - after the wait and not
+  /// before it, because the write in flight can fail and be kept as well.
   Future<void> delete(String id) async {
     await _queuedWrites(id);
+    _drop(id);
     final dir = await _dir();
     final file = _file(dir, id);
     if (file.existsSync()) await file.delete();
@@ -271,9 +354,10 @@ class ProjectRepository {
   }
 
   /// Deletes `img_*` / `mask_*` files in the shared `assets/` dir that no
-  /// frame of any saved project references (#76). Reference counting is
-  /// implicit: a file referenced by ANY manifest (frames legitimately share
-  /// paths after duplication) is kept.
+  /// frame of any project references (#76). Reference counting is implicit: a
+  /// file referenced by ANY manifest (frames legitimately share paths after
+  /// duplication) is kept, and so is one that only a project waiting to be
+  /// written uses. Deleting another project is how the user makes room for it.
   ///
   /// Safety rules:
   /// - Call only when no editor session is active (project delete, cold
@@ -294,17 +378,28 @@ class ProjectRepository {
     Duration minAge = const Duration(minutes: 10),
   }) async {
     final dirPath = (await _dir()).path;
-    return Isolate.run(() => _sweepOrphanAssetsSync(dirPath, minAge));
+    final unsaved = <String>{};
+    for (final project in _unsavedProjects().values) {
+      _collectAssetRefs(project.toJson(), unsaved);
+    }
+    // Locals only. A closure that reads a field takes `this` along, and the
+    // timers in [_unsaved] cannot be sent to another isolate.
+    return Isolate.run(() => _sweepOrphanAssetsSync(dirPath, minAge, unsaved));
   }
 
   /// Synchronous sweep body - safe to run on a worker isolate (`dart:io`
   /// only, no platform channels; the resolved base dir path is passed in).
-  static int _sweepOrphanAssetsSync(String dirPath, Duration minAge) {
+  /// [unsaved] are the asset names that the projects waiting in memory use.
+  static int _sweepOrphanAssetsSync(
+    String dirPath,
+    Duration minAge,
+    Set<String> unsaved,
+  ) {
     final dir = Directory(dirPath);
     final assets = Directory('$dirPath/assets');
     if (!assets.existsSync()) return 0;
 
-    final referenced = <String>{};
+    final referenced = {...unsaved};
     for (final entity in dir.listSync()) {
       if (entity is! File) continue;
       // Quarantined manifests are read too, not treated as a wall. Most are

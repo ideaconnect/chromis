@@ -18,10 +18,12 @@ import 'package:chromis/features/home/project_repository.dart';
 import 'package:chromis/features/home/widgets/project_tile.dart';
 import 'package:chromis/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/surface.dart';
+import '../support/test_disk.dart';
 
 /// Leaving the editor and opening a project again right away (#98).
 ///
@@ -34,6 +36,10 @@ import '../support/surface.dart';
 /// order of the transition, the last write and the read is the point. Fake time
 /// (`pump`) and real I/O ([io]) are moved separately: a write that was started
 /// stays in flight until the test calls [io].
+///
+/// The same harness on a disk that is full for a while (#114): the edits that
+/// could not be saved belong to the repository, and the editor's own retry no
+/// longer brings a deleted project back or writes over a reopened one.
 void main() {
   /// The autosave debounce.
   const saveDelay = Duration(milliseconds: 800);
@@ -42,12 +48,14 @@ void main() {
   const pastSaveDelay = Duration(seconds: 1);
 
   late Directory tmp;
+  late TestDisk disk;
   late _HoldingRepo repo;
 
   setUp(() {
     ProjectCanvas.existsCache.clear();
     tmp = Directory.systemTemp.createTempSync('chromis_reopen');
-    repo = _HoldingRepo(tmp);
+    disk = TestDisk();
+    repo = _HoldingRepo(tmp, disk);
   });
   tearDown(() => tmp.deleteSync(recursive: true));
 
@@ -57,7 +65,7 @@ void main() {
     await tester.pump();
     // A save is flushed to the device, which takes seconds on a busy disk.
     final waited = Stopwatch()..start();
-    while (repo.working > 0) {
+    while (repo.working + disk.working > 0) {
       expect(waited.elapsed.inSeconds, lessThan(60), reason: 'a call hangs');
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 1)),
@@ -189,6 +197,69 @@ void main() {
     expect(_texts(onDisk('a')), ['one', 'two']);
     return container;
   }
+
+  /// Plays 10 s, which is two tries of a write that failed. Each finishes before
+  /// time moves on.
+  Future<void> playRetries(WidgetTester tester) async {
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await io(tester);
+    }
+  }
+
+  /// Plays until the next try has found the disk full as well.
+  Future<void> playFailedRetry(WidgetTester tester) async {
+    final refused = disk.refused;
+    for (var i = 0; i < 10 && disk.refused == refused; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await io(tester);
+    }
+    expect(disk.refused, refused + 1, reason: 'it was tried again');
+  }
+
+  /// Adds [text] to the open project while the disk is full, and takes the
+  /// error that the editor reports for it.
+  Future<void> addUnsaved(
+    WidgetTester tester,
+    ProviderContainer container,
+    String text,
+  ) async {
+    disk.full = true;
+    final refused = disk.refused;
+    controllerOf(container).addTextLayer(text: text);
+    await tester.pump(pastSaveDelay);
+    await io(tester);
+    expect(disk.refused, refused + 1);
+    expect(tester.takeException(), isA<FileSystemException>());
+  }
+
+  Future<void> backToHome(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(HomeScreen), findsOneWidget);
+    expect(editors, findsNothing);
+  }
+
+  /// Picks [label] from the menu of Alpha's tile on Home.
+  Future<void> tapTileMenu(WidgetTester tester, String label) async {
+    await tester.longPress(tileOn(HomeScreen));
+    await settle(tester);
+    await tester.tap(find.widgetWithText(ListTile, label));
+    await settle(tester);
+  }
+
+  Future<void> renameOnHome(WidgetTester tester, String name) async {
+    await tapTileMenu(tester, 'Rename');
+    await tester.enterText(find.byType(TextField), name);
+    await tester.tap(find.widgetWithText(TextButton, 'Save'));
+    await settle(tester);
+  }
+
+  /// The projects Home lists, each as its name and texts.
+  List<List<String>> listed(ProviderContainer container) => [
+    for (final p in container.read(savedProjectsProvider).requireValue)
+      [p.name, ..._texts(p)],
+  ];
 
   group('the menu, then All projects', () {
     testWidgets('the open project comes back with the session in it', (
@@ -454,6 +525,175 @@ void main() {
       await closeApp(tester);
     });
   });
+
+  group('an autosave failed, then', () {
+    for (final editorGone in [false, true]) {
+      testWidgets('Delete on Home: the project does not come back '
+          '(it failed ${editorGone ? 'after' : 'before'} Back)', (
+        tester,
+      ) async {
+        final container = await pumpSession(tester);
+        if (editorGone) {
+          final hold = repo.saveHold = Completer<void>();
+          controllerOf(container).addTextLayer(text: 'three');
+          await backToHome(tester);
+          disk.full = true;
+          hold.complete();
+          await io(tester);
+          expect(tester.takeException(), isA<FileSystemException>());
+        } else {
+          await addUnsaved(tester, container, 'three');
+          await backToHome(tester);
+        }
+
+        await tapTileMenu(tester, 'Delete');
+        await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+        await settle(tester);
+        expect(find.byType(ProjectTile), findsNothing);
+        disk.full = false;
+        await playRetries(tester);
+
+        expect(File('${tmp.path}/projects/a.json').existsSync(), isFalse);
+        expect(find.byType(ProjectTile), findsNothing);
+        expect(tester.takeException(), isNull);
+        await closeApp(tester);
+      });
+    }
+
+    testWidgets('the project is opened again: the edit is there, and the next '
+        'one is saved on top of it', (tester) async {
+      final container = await pumpSession(tester);
+      await addUnsaved(tester, container, 'three');
+      await backToHome(tester);
+
+      disk.full = false;
+      await tapTile(tester, container, HomeScreen);
+      expect(shown(container), ['one', 'two', 'three']);
+      await settle(tester);
+      controllerOf(container).addTextLayer(text: 'four');
+      await tester.pump(pastSaveDelay);
+      await io(tester);
+      await playRetries(tester);
+
+      expect(shown(container), ['one', 'two', 'three', 'four']);
+      expect(_texts(onDisk('a')), ['one', 'two', 'three', 'four']);
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
+
+    testWidgets('Home: it lists the edit at once, and the edit is saved when '
+        'there is room', (tester) async {
+      // Not pumpSession(): "two" would be saved there, and that alone makes the
+      // editor refresh Home's list.
+      final container = await pumpApp(tester);
+      await tapTile(tester, container, HomeScreen);
+      await settle(tester);
+      await addUnsaved(tester, container, 'three');
+      await backToHome(tester);
+
+      await playFailedRetry(tester);
+      expect(listed(container), [
+        ['Alpha', 'one', 'three'],
+      ]);
+      expect(_texts(onDisk('a')), ['one']);
+      expect(tester.takeException(), isNull, reason: 'nobody asked for it');
+
+      disk.full = false;
+      await playRetries(tester);
+      expect(_texts(onDisk('a')), ['one', 'three']);
+      expect(disk.landed.length, 1);
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
+
+    testWidgets('Home: a new project that has no file yet is listed, and is '
+        'saved when there is room', (tester) async {
+      final container = await pumpApp(tester);
+      await tapMenuEntry(tester, 'New project');
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('size-sheet-confirm')));
+      await settle(tester);
+      final id = container.read(editorControllerProvider).project.id;
+      await addUnsaved(tester, container, 'first');
+      await backToHome(tester);
+
+      await playFailedRetry(tester);
+      expect(find.byType(ProjectTile), findsNWidgets(2));
+      expect(File('${tmp.path}/projects/$id.json').existsSync(), isFalse);
+      expect(tester.takeException(), isNull, reason: 'nobody asked for it');
+
+      disk.full = false;
+      await playRetries(tester);
+      expect(_texts(onDisk(id)), ['first']);
+      expect(find.byType(ProjectTile), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
+
+    testWidgets('more edits: one message, and one write with the newest', (
+      tester,
+    ) async {
+      final messages = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      void onAccessibility(Future<Object?> Function(Object?)? handler) =>
+          messenger.setMockDecodedMessageHandler<Object?>(
+            SystemChannels.accessibility,
+            handler,
+          );
+      // A toast is announced to a screen reader. The pill itself may come and
+      // go between two looks at the tree.
+      onAccessibility((message) async {
+        if (message case {'data': {'message': final String text}}) {
+          messages.add(text);
+        }
+        return null;
+      });
+      addTearDown(() => onAccessibility(null));
+
+      final container = await pumpSession(tester);
+      await addUnsaved(tester, container, 'three');
+      await addUnsaved(tester, container, 'four');
+      disk.full = false;
+      disk.landed.clear();
+      controllerOf(container).addTextLayer(text: 'five');
+      await tester.pump(pastSaveDelay);
+      await io(tester);
+      await playRetries(tester);
+
+      expect(messages, [startsWith("Couldn't save")]);
+      expect(disk.landed.map(_texts), [
+        ['one', 'two', 'three', 'four', 'five'],
+      ]);
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
+
+    for (final roomFirst in [true, false]) {
+      testWidgets('Rename on Home, with room ${roomFirst ? 'before' : 'after'} '
+          'it: the new name and the edit are saved', (tester) async {
+        final container = await pumpSession(tester);
+        await addUnsaved(tester, container, 'three');
+        await backToHome(tester);
+
+        if (roomFirst) disk.full = false;
+        // Home lets the error of a rename that cannot be saved through (#116),
+        // and uncaught it would end the test.
+        final uncaught = <Object>[];
+        await runZonedGuarded(
+          () => renameOnHome(tester, 'Beta'),
+          (error, _) => uncaught.add(error),
+        );
+        expect(uncaught, [if (!roomFirst) isA<FileSystemException>()]);
+        disk.full = false;
+        await playRetries(tester);
+
+        expect(onDisk('a').name, 'Beta');
+        expect(_texts(onDisk('a')), ['one', 'two', 'three']);
+        expect(tester.takeException(), isNull);
+        await closeApp(tester);
+      });
+    }
+  });
 }
 
 Project _alpha() => Project(
@@ -479,9 +719,10 @@ List<String> _texts(Project project) => [
 ];
 
 /// The real repository, with a hold on saves and loads and a count of the calls
-/// doing I/O.
+/// doing I/O. Its own retries go through no call: [TestDisk] counts those.
 class _HoldingRepo extends ProjectRepository {
-  _HoldingRepo(Directory dir) : super(baseDir: dir);
+  _HoldingRepo(Directory dir, TestDisk disk)
+    : super(baseDir: dir, writeFile: disk.write);
 
   /// Every save asked for, in order, also a held one.
   final List<Project> saves = [];
@@ -521,4 +762,7 @@ class _HoldingRepo extends ProjectRepository {
 
   @override
   Future<List<Project>> list() => _run(null, super.list);
+
+  @override
+  Future<void> delete(String id) => _run(null, () => super.delete(id));
 }
