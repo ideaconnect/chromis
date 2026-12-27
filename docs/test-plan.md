@@ -203,7 +203,16 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   Cut sheet runs, the canvas is covered and the panel's button is busy, so a
   stroke tried then does nothing. Resize image waits for every cut-out in
   flight, and none starts while a photo is resized or an object is removed or
-  filled (#111).
+  filled (#111), or while layers are merged (#115).
+  Work is dropped in its own project too once the layer it read has changed: by
+  an undo, by its photo being deleted, and for Flatten by a photo that is hidden
+  or moved in the stack. The project stays as the user left it, Redo included,
+  and only a cut-out and a merge say so. Undo and Redo are off while a photo is
+  resized, an object is looked for or filled, layers are merged or a background
+  is removed. Behind a stroke that is still being written they wait: Undo takes
+  back that stroke only and Redo brings it back, and neither reaches a project
+  opened meanwhile. Flatten does not start during a fill or a cut-out, and a
+  second tap on it says nothing (#115).
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:
