@@ -5,11 +5,11 @@ import 'package:go_router/go_router.dart';
 import '../../core/models/project.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/theme/app_typography.dart';
-import '../../core/widgets/name_prompt.dart';
 import '../../core/widgets/responsive_center.dart';
 import '../../l10n/app_localizations.dart';
 import 'project_delete.dart';
 import 'project_open.dart';
+import 'project_rename.dart';
 import 'project_repository.dart';
 import 'widgets/project_tile.dart';
 
@@ -42,23 +42,6 @@ class _AllProjectsScreenState extends ConsumerState<AllProjectsScreen> {
   /// Confirms and deletes the project.
   Future<void> _deleteProject(Project project) =>
       confirmAndDeleteProject(context, ref, project);
-
-  /// Renames a saved project in place: dialog → load → copyWith(name) → save.
-  /// A cancelled or blank dialog keeps the old name.
-  Future<void> _renameProject(Project p) async {
-    final l10n = AppLocalizations.of(context);
-    final name = await promptName(
-      context,
-      title: l10n.renameProject,
-      initial: p.name,
-      hint: l10n.projectNameHint,
-    );
-    if (name == null) return;
-    final repo = ref.read(projectRepositoryProvider);
-    final current = await repo.load(p.id) ?? p;
-    await repo.save(current.copyWith(name: name, updatedAt: DateTime.now()));
-    ref.invalidate(savedProjectsProvider);
-  }
 
   /// Saves a deep copy (`<name> copy`, fresh ids, shared asset files) and
   /// refreshes the list.
@@ -133,7 +116,7 @@ class _AllProjectsScreenState extends ConsumerState<AllProjectsScreen> {
                             project: p,
                             radius: tokens.radiusCard,
                             onTap: () => openProject(context, ref, p),
-                            onRename: () => _renameProject(p),
+                            onRename: () => renameProject(context, ref, p),
                             onDuplicate: () => _duplicateProject(p.id),
                             onDelete: () => _deleteProject(p),
                           ),

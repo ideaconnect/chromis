@@ -9,6 +9,7 @@ import 'package:chromis/core/models/layer_transform.dart';
 import 'package:chromis/core/models/project.dart';
 import 'package:chromis/core/theme/app_theme.dart';
 import 'package:chromis/features/editor/editor_screen.dart';
+import 'package:chromis/features/editor/services/image_import.dart';
 import 'package:chromis/features/editor/state/editor_controller.dart';
 import 'package:chromis/features/editor/widgets/project_canvas.dart';
 import 'package:chromis/features/go_pro/iap.dart';
@@ -39,8 +40,11 @@ import '../support/test_disk.dart';
 ///
 /// The same harness on a disk that is full for a while (#114): the edits that
 /// could not be saved belong to the repository, and the editor's own retry no
-/// longer brings a deleted project back or writes over a reopened one.
+/// longer brings a deleted project back or writes over a reopened one. There
+/// too: a project that Home saves itself, from a photo or a Rename (#116).
 void main() {
+  final en = lookupAppLocalizations(const Locale('en'));
+
   /// The autosave debounce.
   const saveDelay = Duration(milliseconds: 800);
 
@@ -84,7 +88,10 @@ void main() {
   }
 
   /// The app on Home, with "Alpha" on disk: one text layer, "one".
-  Future<ProviderContainer> pumpApp(WidgetTester tester) async {
+  Future<ProviderContainer> pumpApp(
+    WidgetTester tester, {
+    ImageImportService? imports,
+  }) async {
     File('${tmp.path}/projects/a.json')
       ..createSync(recursive: true)
       ..writeAsStringSync(jsonEncode(_alpha().toJson()));
@@ -93,6 +100,8 @@ void main() {
       overrides: [
         projectRepositoryProvider.overrideWithValue(repo),
         isProProvider.overrideWithValue(true),
+        if (imports != null)
+          imageImportServiceProvider.overrideWithValue(imports),
       ],
     );
     addTearDown(container.dispose);
@@ -120,9 +129,9 @@ void main() {
     await settle(tester);
   }
 
-  Finder tileOn(Type screen) => find.descendant(
+  Finder tileOn(Type screen, [String name = 'Alpha']) => find.descendant(
     of: find.byType(screen),
-    matching: find.widgetWithText(ProjectTile, 'Alpha'),
+    matching: find.widgetWithText(ProjectTile, name),
   );
 
   /// Every mounted editor, also a covered one.
@@ -240,19 +249,55 @@ void main() {
     expect(editors, findsNothing);
   }
 
-  /// Picks [label] from the menu of Alpha's tile on Home.
-  Future<void> tapTileMenu(WidgetTester tester, String label) async {
-    await tester.longPress(tileOn(HomeScreen));
+  /// Picks [label] from the menu of Alpha's tile on [screen].
+  Future<void> tapTileMenu(
+    WidgetTester tester,
+    String label, {
+    Type screen = HomeScreen,
+  }) async {
+    await tester.longPress(tileOn(screen));
     await settle(tester);
     await tester.tap(find.widgetWithText(ListTile, label));
     await settle(tester);
   }
 
-  Future<void> renameOnHome(WidgetTester tester, String name) async {
-    await tapTileMenu(tester, 'Rename');
-    await tester.enterText(find.byType(TextField), name);
+  /// Renames Alpha from the menu of its tile on [screen].
+  Future<void> rename(
+    WidgetTester tester,
+    String name, {
+    Type screen = HomeScreen,
+  }) async {
+    await tapTileMenu(tester, 'Rename', screen: screen);
+    // In the dialog: All projects has a search field of its own.
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      name,
+    );
     await tester.tap(find.widgetWithText(TextButton, 'Save'));
     await settle(tester);
+  }
+
+  /// What the toasts say from now on. A toast is announced to a screen reader;
+  /// the pill itself may come and go between two looks at the tree.
+  List<String> recordToasts(WidgetTester tester) {
+    final messages = <String>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    void onAccessibility(Future<Object?> Function(Object?)? handler) =>
+        messenger.setMockDecodedMessageHandler<Object?>(
+          SystemChannels.accessibility,
+          handler,
+        );
+    onAccessibility((message) async {
+      if (message case {'data': {'message': final String text}}) {
+        messages.add(text);
+      }
+      return null;
+    });
+    addTearDown(() => onAccessibility(null));
+    return messages;
   }
 
   /// The projects Home lists, each as its name and texts.
@@ -633,23 +678,7 @@ void main() {
     testWidgets('more edits: one message, and one write with the newest', (
       tester,
     ) async {
-      final messages = <String>[];
-      final messenger = tester.binding.defaultBinaryMessenger;
-      void onAccessibility(Future<Object?> Function(Object?)? handler) =>
-          messenger.setMockDecodedMessageHandler<Object?>(
-            SystemChannels.accessibility,
-            handler,
-          );
-      // A toast is announced to a screen reader. The pill itself may come and
-      // go between two looks at the tree.
-      onAccessibility((message) async {
-        if (message case {'data': {'message': final String text}}) {
-          messages.add(text);
-        }
-        return null;
-      });
-      addTearDown(() => onAccessibility(null));
-
+      final messages = recordToasts(tester);
       final container = await pumpSession(tester);
       await addUnsaved(tester, container, 'three');
       await addUnsaved(tester, container, 'four');
@@ -671,27 +700,18 @@ void main() {
     for (final roomFirst in [true, false]) {
       testWidgets('Rename on Home, with room ${roomFirst ? 'before' : 'after'} '
           'it: the new name and the edit are saved', (tester) async {
+        final toasts = recordToasts(tester);
         final container = await pumpSession(tester);
         await addUnsaved(tester, container, 'three');
         await backToHome(tester);
 
         if (roomFirst) disk.full = false;
-        // Home lets the error of a rename that cannot be saved through (#116),
-        // and uncaught it would end the test. An error of the steps themselves
-        // comes out of [renamed].
-        final uncaught = <Object>[];
-        final renamed = Completer<void>();
-        unawaited(
-          runZonedGuarded(
-            () => renameOnHome(
-              tester,
-              'Beta',
-            ).then(renamed.complete, onError: renamed.completeError),
-            (error, _) => uncaught.add(error),
-          ),
-        );
-        await renamed.future;
-        expect(uncaught, [if (!roomFirst) isA<FileSystemException>()]);
+        toasts.clear(); // the editor's own, about "three"
+        await rename(tester, 'Beta');
+        expect(toasts, [if (!roomFirst) en.saveRetrying]);
+        // Before the next try, which changes nothing in the list.
+        expect(tileOn(HomeScreen, 'Beta'), findsOneWidget);
+        expect(tester.takeException(), isNull);
         disk.full = false;
         await playRetries(tester);
 
@@ -701,6 +721,108 @@ void main() {
         await closeApp(tester);
       });
     }
+  });
+
+  group('a Rename in All projects on a full disk', () {
+    Future<void> openAllProjects(WidgetTester tester) async {
+      await pumpApp(tester);
+      await tapMenuEntry(tester, 'All projects');
+      await settle(tester);
+      disk.full = true;
+    }
+
+    testWidgets('is reported, listed there at once, and saved later', (
+      tester,
+    ) async {
+      final toasts = recordToasts(tester);
+      await openAllProjects(tester);
+
+      await rename(tester, 'Beta', screen: AllProjectsScreen);
+      expect(toasts, [en.saveRetrying]);
+      expect(tileOn(AllProjectsScreen, 'Beta'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      disk.full = false;
+      await playRetries(tester);
+      expect(onDisk('a').name, 'Beta');
+    });
+
+    testWidgets('that fails after Back still puts the new name on Home', (
+      tester,
+    ) async {
+      await openAllProjects(tester);
+
+      final hold = repo.saveHold = Completer<void>();
+      await rename(tester, 'Beta', screen: AllProjectsScreen);
+      await tester.binding.handlePopRoute();
+      await settle(tester);
+      expect(find.byType(AllProjectsScreen, skipOffstage: false), findsNothing);
+      expect(tileOn(HomeScreen), findsOneWidget, reason: 'the write is held');
+
+      hold.complete();
+      await settle(tester);
+      expect(disk.refused, 1);
+      expect(tester.takeException(), isNull);
+      expect(tileOn(HomeScreen, 'Beta'), findsOneWidget);
+
+      disk.full = false;
+      await playRetries(tester);
+      expect(onDisk('a').name, 'Beta');
+    });
+  });
+
+  group('Open a photo on a full disk', () {
+    /// Taps "Open a photo" and waits until the first save has been refused.
+    Future<ProviderContainer> openPhoto(WidgetTester tester) async {
+      final container = await pumpApp(tester, imports: _OnePhoto());
+      disk.full = true;
+      // Outside runAsync, so that the next try is timed in fake time.
+      await tester.tap(find.text('Open a photo'));
+      // The flow reads the photo to measure it, which [io] does not wait for.
+      for (var i = 0; i < 5000 && disk.refused == 0; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1)),
+        );
+        await tester.pump();
+      }
+      expect(disk.refused, 1);
+      await settle(tester);
+      expect(find.byType(EditorScreen), findsOneWidget);
+      return container;
+    }
+
+    testWidgets('the editor stays open: the project is saved when there is '
+        'room, without an edit', (tester) async {
+      final toasts = recordToasts(tester);
+      final container = await openPhoto(tester);
+      final id = container.read(editorControllerProvider).project.id;
+      expect(toasts, [en.saveRetrying]);
+
+      disk.full = false;
+      await playRetries(tester);
+
+      expect(disk.landed.map((p) => p.id), [id]);
+      expect(_photos(onDisk(id)), [_OnePhoto.path]);
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
+
+    testWidgets('Back to Home while it is still full: the project is listed, '
+        'and saved later', (tester) async {
+      final container = await openPhoto(tester);
+      final id = container.read(editorControllerProvider).project.id;
+      await backToHome(tester);
+
+      expect(find.byType(ProjectTile), findsNWidgets(2));
+      expect(File('${tmp.path}/projects/$id.json').existsSync(), isFalse);
+
+      disk.full = false;
+      await playRetries(tester);
+      expect(_photos(onDisk(id)), [_OnePhoto.path]);
+      expect(find.byType(ProjectTile), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+      await closeApp(tester);
+    });
   });
 }
 
@@ -725,6 +847,23 @@ List<String> _texts(Project project) => [
   for (final layer in project.currentFrame.layers.whereType<TextLayer>())
     layer.text,
 ];
+
+List<String> _photos(Project project) => [
+  for (final layer in project.currentFrame.layers.whereType<ImageLayer>())
+    layer.assetPath,
+];
+
+/// Picks the same photo every time, without a system picker. There is no file
+/// behind it, so the editor shows its placeholder.
+class _OnePhoto implements ImageImportService {
+  static const path = '/fake/photo.png';
+
+  @override
+  Future<String?> pickFromGallery() async => path;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 /// The real repository, with a hold on saves and loads and a count of the calls
 /// doing I/O. Its own retries go through no call: [TestDisk] counts those.
