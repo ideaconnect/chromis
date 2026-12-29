@@ -11,11 +11,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/router.dart';
 import '../../config/ads_config.dart';
-import '../../core/models/layer_transform.dart';
 import '../../core/models/project.dart';
-import '../../core/rendering/canvas_geometry.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/theme/app_typography.dart';
+import '../../core/widgets/busy_overlay.dart';
 import '../../core/widgets/on_screen_only.dart';
 import '../../core/widgets/responsive_center.dart';
 import '../../core/widgets/sm_toast.dart';
@@ -27,6 +26,7 @@ import '../editor/state/editor_controller.dart';
 import '../editor/widgets/canvas_size_sheet.dart';
 import '../go_pro/iap.dart';
 import '../grid/widgets/grid_setup_sheet.dart';
+import 'photo_project.dart';
 import 'project_delete.dart';
 import 'project_duplicate.dart';
 import 'project_open.dart';
@@ -40,26 +40,45 @@ import 'widgets/project_tile.dart';
 /// and a grid of the user's saved projects (from [savedProjectsProvider]).
 /// A side [AppDrawer] hosts navigation + Go Pro; [_HomeAdBanner] is the ad slot
 /// pinned to the bottom for free users.
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
+  @override
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// How many recent projects the Home grid shows before "See all". The grid is
   /// shrink-wrapped (non-lazy), so it must stay small - otherwise every saved
   /// project's thumbnail decodes up front. The full list lives in All projects.
   static const _recentCount = 6;
 
+  /// Whether photos picked here are on their way into a new project. Home is
+  /// covered meanwhile: it would look idle, and a tap would open something else.
+  bool _importing = false;
+
+  /// For the end of an import: `ref` throws once this screen is gone, and the
+  /// photos still have to be saved and listed.
+  late final ProviderContainer _container;
+
+  @override
+  void initState() {
+    super.initState();
+    _container = ProviderScope.containerOf(context, listen: false);
+  }
+
   /// "New project" asks what kind of document first, then branches to the
   /// canvas-size sheet or the Photo Grid setup.
-  Future<void> _newProject(BuildContext context, WidgetRef ref) async {
+  Future<void> _newProject() async {
     final mode = await showNewProjectModeSheet(context);
-    if (mode == null || !context.mounted) return;
-    if (mode == NewProjectMode.grid) return _newGridProject(context, ref);
+    if (mode == null || !mounted) return;
+    if (mode == NewProjectMode.grid) return _newGridProject();
 
     final size = await showCanvasSizeSheet(
       context,
       title: AppLocalizations.of(context).newProject,
     );
-    if (size == null || !context.mounted) return;
+    if (size == null || !mounted) return;
     final project = Project.empty(
       id: 'pe_${DateTime.now().microsecondsSinceEpoch}',
       name: AppLocalizations.of(context).untitledProject,
@@ -76,64 +95,102 @@ class HomeScreen extends ConsumerWidget {
   /// Creates a collage: pick the count/layout/size, then fill the whole grid
   /// from one trip to the gallery. Cancelling the picker still opens the
   /// editor on an empty collage - its cells are the invitation to add photos.
-  Future<void> _newGridProject(BuildContext context, WidgetRef ref) async {
-    final photoLabel = AppLocalizations.of(context).photoLayerDefault;
-    final untitled = AppLocalizations.of(context).untitledProject;
+  Future<void> _newGridProject() async {
     final setup = await showGridSetupSheet(context);
-    if (setup == null || !context.mounted) return;
-    final project = Project.empty(
-      id: 'pe_${DateTime.now().microsecondsSinceEpoch}',
-      name: untitled,
-      width: setup.width,
-      height: setup.height,
-      createdAt: DateTime.now(),
-    ).copyWith(grid: setup.grid);
-    final controller = ref.read(editorControllerProvider.notifier);
-    controller.loadProject(project);
-
-    final cellIds = setup.grid.cellIds;
-    List<String> picked;
-    try {
-      picked = await ref
-          .read(imageImportServiceProvider)
-          .pickMultipleFromGallery(limit: cellIds.length);
-    } catch (_) {
-      picked = const []; // permission denied, no picker, no room: open it empty
-      if (context.mounted) {
-        showSmToast(
-          context,
-          AppLocalizations.of(context).importPhotoFailed,
-          ok: false,
-        );
+    if (setup == null || !mounted) return;
+    await _import((loadId) async {
+      final l10n = AppLocalizations.of(context);
+      List<String> picked;
+      try {
+        picked = await ref
+            .read(imageImportServiceProvider)
+            .pickMultipleFromGallery(limit: setup.grid.cellCount);
+      } catch (_) {
+        // Permission denied, no picker, no room: open it empty.
+        picked = const [];
+        if (mounted) showSmToast(context, l10n.importPhotoFailed, ok: false);
       }
-    }
-    for (var i = 0; i < picked.length && i < cellIds.length; i++) {
-      controller.addPhotoToCell(
-        assetPath: picked[i],
-        cellId: cellIds[i],
-        pixels: await decodeImageSize(picked[i]),
-        photoLabel: photoLabel,
+      final project = collageFromPhotos(
+        [
+          for (final path in picked.take(setup.grid.cellCount))
+            await _measured(path),
+        ],
+        grid: setup.grid,
+        width: setup.width,
+        height: setup.height,
+        name: l10n.untitledProject,
+        photoLabel: l10n.photoLayerDefault,
       );
-    }
-    if (!context.mounted) return;
-    // Persist as soon as there are photos in it. The editor only auto-saves on
-    // an edit made while IT is on screen, and these cells were filled before it
-    // mounted - so backing straight out of a fresh collage used to lose it,
-    // photos and all. An empty collage is still left unsaved, like a blank
-    // canvas: nothing has been chosen yet.
-    if (picked.isNotEmpty) await _persist(context, ref);
-    if (context.mounted) unawaited(context.pushNamed(Routes.editor));
+      await _openNew(project, loadId: loadId);
+    });
   }
 
-  /// Saves whatever the editor currently holds and refreshes Home's list. A
-  /// save that fails does not keep the user out of the editor: the repository
-  /// tries it again (#114), so it is only reported here.
-  Future<void> _persist(BuildContext context, WidgetRef ref) async {
-    final project = ref.read(editorControllerProvider).project;
+  /// Starts a project FROM a photo: the canvas takes the photo's pixel size and
+  /// the photo fills it. (The other start, [_newProject], keeps its fixed size.)
+  Future<void> _openPhoto() => _import((loadId) async {
+    final l10n = AppLocalizations.of(context);
+    String? path;
     try {
-      await ref.read(projectRepositoryProvider).save(project);
+      path = await ref.read(imageImportServiceProvider).pickFromGallery();
     } catch (_) {
-      if (context.mounted) {
+      if (mounted) showSmToast(context, l10n.importPhotoFailed, ok: false);
+    }
+    if (path == null) return;
+    final project = projectFromPhoto(
+      await _measured(path),
+      name: l10n.untitledProject,
+      photoLabel: l10n.photoLayerDefault,
+    );
+    await _openNew(project, loadId: loadId);
+  });
+
+  Future<ImportedPhoto> _measured(String path) async =>
+      (path: path, pixels: await decodeImageSize(path));
+
+  /// Runs [flow], which picks photos and makes a project of them, with Home
+  /// covered from the tap to the end, whatever the end is. [flow] gets the
+  /// document that is open now, for [_openNew].
+  Future<void> _import(Future<void> Function(int loadId) flow) async {
+    // A second tap before the cover is up. The import service would answer it
+    // with null at once, and its end would uncover Home under the first one.
+    if (_importing) return;
+    setState(() => _importing = true);
+    try {
+      await flow(ref.read(editorControllerProvider).loadId);
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  /// The last step of an import: saves [project], and opens it if [loadId] is
+  /// still the open document. If something else was opened meanwhile, that one
+  /// is left alone and the new project is only listed on Home (#122).
+  Future<void> _openNew(Project project, {required int loadId}) async {
+    // Persist as soon as there are photos in it. The editor only auto-saves on
+    // an edit made while IT is on screen, and these photos were placed before
+    // it mounted - so backing straight out of a fresh collage used to lose it,
+    // photos and all. An empty collage is still left unsaved, like a blank
+    // canvas: nothing has been chosen yet.
+    final photos = project.currentFrame.layers;
+    if (photos.isNotEmpty) await _persist(project);
+    // Asked after the last await, and the same question as in [openProject]:
+    // loading would replace the other project under its mounted editor.
+    if (!mounted) return;
+    if (ref.read(editorControllerProvider).loadId != loadId) return;
+    ref.read(editorControllerProvider.notifier)
+      ..loadProject(project)
+      ..selectLayer(photos.lastOrNull?.id);
+    unawaited(context.pushNamed(Routes.editor));
+  }
+
+  /// Saves [project] and refreshes Home's list. A save that fails does not keep
+  /// the user out of the editor: the repository tries it again (#114), so it is
+  /// only reported here.
+  Future<void> _persist(Project project) async {
+    try {
+      await _container.read(projectRepositoryProvider).save(project);
+    } catch (_) {
+      if (mounted) {
         showSmToast(
           context,
           AppLocalizations.of(context).saveRetrying,
@@ -143,57 +200,7 @@ class HomeScreen extends ConsumerWidget {
     }
     // Also after a failed save: the list has the project as it waits, and a
     // later try that lands refreshes nothing.
-    ref.invalidate(savedProjectsProvider);
-  }
-
-  /// Starts a project FROM a photo: the canvas takes the photo's pixel size and
-  /// the photo fills it. (The other start, [_newProject], keeps its fixed size.)
-  Future<void> _openPhoto(BuildContext context, WidgetRef ref) async {
-    String? path;
-    try {
-      path = await ref.read(imageImportServiceProvider).pickFromGallery();
-    } catch (_) {
-      if (context.mounted) {
-        showSmToast(
-          context,
-          AppLocalizations.of(context).importPhotoFailed,
-          ok: false,
-        );
-      }
-      return;
-    }
-    if (path == null || !context.mounted) return;
-    final l10n = AppLocalizations.of(context);
-    final pixels = await decodeImageSize(path);
-    if (!context.mounted) return;
-    final w = pixels?.width.round() ?? 1080;
-    final h = pixels?.height.round() ?? 1080;
-    final project = Project.empty(
-      id: 'pe_${DateTime.now().microsecondsSinceEpoch}',
-      name: l10n.untitledProject,
-      width: w,
-      height: h,
-      createdAt: DateTime.now(),
-    );
-    final controller = ref.read(editorControllerProvider.notifier);
-    controller.loadProject(project);
-    final layer = controller.addImageLayer(
-      assetPath: path,
-      photoLabel: l10n.photoLayerDefault,
-    );
-    if (pixels != null) {
-      controller.updateTransform(
-        layer.id,
-        LayerTransform(
-          position: project.canvasCenter,
-          scale: photoFitScale(pixels, w, h),
-        ),
-      );
-    }
-    // Same reason as the collage: the photo was placed before the editor
-    // mounted, so nothing would have saved it if the user simply went back.
-    await _persist(context, ref);
-    if (context.mounted) unawaited(context.pushNamed(Routes.editor));
+    _container.invalidate(savedProjectsProvider);
   }
 
   Future<void> _deleteProject(
@@ -203,7 +210,24 @@ class HomeScreen extends ConsumerWidget {
   ) => confirmAndDeleteProject(context, ref, project);
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    // The cover lies over the whole Scaffold: the drawer opens with a swipe from
+    // the edge as well, and the ad slot has a link. The Stack is always there,
+    // or the cover would rebuild the Scaffold and the banner ask for a new ad.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _page(context),
+        if (_importing)
+          // Without it a screen reader still reaches what is covered.
+          BlockSemantics(
+            child: BusyOverlay(label: AppLocalizations.of(context).working),
+          ),
+      ],
+    );
+  }
+
+  Widget _page(BuildContext context) {
     final tokens = context.tokens;
     final l10n = AppLocalizations.of(context);
     final projectsAsync = ref.watch(savedProjectsProvider);
@@ -241,7 +265,7 @@ class HomeScreen extends ConsumerWidget {
                         icon: Icons.add,
                         title: l10n.newProject,
                         subtitle: l10n.homeNewProjectSubtitle,
-                        onTap: () => _newProject(context, ref),
+                        onTap: _newProject,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -250,7 +274,7 @@ class HomeScreen extends ConsumerWidget {
                         icon: Icons.photo_library_outlined,
                         title: l10n.homeOpenPhoto,
                         subtitle: l10n.homeOpenPhotoSubtitle,
-                        onTap: () => _openPhoto(context, ref),
+                        onTap: _openPhoto,
                       ),
                     ),
                   ],
@@ -260,14 +284,14 @@ class HomeScreen extends ConsumerWidget {
                   icon: Icons.add,
                   title: l10n.newProject,
                   subtitle: l10n.homeNewProjectSubtitle,
-                  onTap: () => _newProject(context, ref),
+                  onTap: _newProject,
                 ),
                 const SizedBox(height: 12),
                 _StartCard(
                   icon: Icons.photo_library_outlined,
                   title: l10n.homeOpenPhoto,
                   subtitle: l10n.homeOpenPhotoSubtitle,
-                  onTap: () => _openPhoto(context, ref),
+                  onTap: _openPhoto,
                 ),
               ],
               const SizedBox(height: 22),

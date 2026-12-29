@@ -4,24 +4,31 @@ import 'dart:io';
 
 import 'package:chromis/app/router.dart';
 import 'package:chromis/core/models/frame.dart';
+import 'package:chromis/core/models/grid.dart';
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/core/models/layer_transform.dart';
 import 'package:chromis/core/models/project.dart';
+import 'package:chromis/core/rendering/canvas_geometry.dart';
 import 'package:chromis/core/theme/app_theme.dart';
 import 'package:chromis/features/editor/editor_screen.dart';
 import 'package:chromis/features/editor/services/image_import.dart';
 import 'package:chromis/features/editor/state/editor_controller.dart';
 import 'package:chromis/features/editor/widgets/project_canvas.dart';
 import 'package:chromis/features/go_pro/iap.dart';
+import 'package:chromis/features/grid/grid_refit.dart';
+import 'package:chromis/features/grid/grid_templates.dart';
 import 'package:chromis/features/home/all_projects_screen.dart';
 import 'package:chromis/features/home/home_screen.dart';
 import 'package:chromis/features/home/project_repository.dart';
 import 'package:chromis/features/home/widgets/project_tile.dart';
 import 'package:chromis/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:image/image.dart' as img;
 
 import '../support/surface.dart';
 import '../support/test_disk.dart';
@@ -46,6 +53,9 @@ import '../support/test_disk.dart';
 /// And Duplicate, from the menu of a tile: it lists a copy or says that it made
 /// none (#119). Duplicate and Delete also when All projects is left before they
 /// are done.
+///
+/// And the photos that Home imports for a new project (#122): Home is covered
+/// meanwhile, and a project that is opened all the same is left alone.
 void main() {
   final en = lookupAppLocalizations(const Locale('en'));
 
@@ -956,6 +966,417 @@ void main() {
       await closeApp(tester);
     });
   });
+  group('photos picked on Home', () {
+    final cover = find.text(en.working);
+
+    Future<ProviderContainer> pumpHome(WidgetTester tester, _HeldPick pick) =>
+        pumpApp(tester, imports: pick);
+
+    /// Starts [flow] up to the gallery, where [pick] holds it. Photo Grid is
+    /// left on its two cells.
+    Future<void> start(WidgetTester tester, _Flow flow, _HeldPick pick) async {
+      switch (flow) {
+        case _Flow.photo:
+          await tester.tap(find.text('Open a photo'));
+        case _Flow.grid:
+          await tester.tap(find.text('New project'));
+          await settle(tester);
+          await tester.tap(find.byKey(const ValueKey('new-project-grid')));
+          await settle(tester);
+          await tester.tap(find.byKey(const ValueKey('grid-setup-create')));
+      }
+      await settle(tester);
+      expect(pick.asked, 1);
+      expect(editors, findsNothing);
+    }
+
+    /// Waits until the first save has been asked for. The flow reads the photos
+    /// to measure them, which [io] does not wait for.
+    Future<void> untilSaved(WidgetTester tester) async {
+      for (var i = 0; i < 3000 && repo.saves.isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1)),
+        );
+        await tester.pump();
+      }
+      expect(repo.saves, isNotEmpty, reason: 'the new project is saved');
+    }
+
+    String fileOf(String id) =>
+        File('${tmp.path}/projects/$id.json').readAsStringSync();
+
+    /// What [openProject] does once it has read [id].
+    Future<void> openMeanwhile(
+      WidgetTester tester,
+      ProviderContainer container,
+      String id,
+    ) async {
+      controllerOf(container).loadProject(onDisk(id));
+      unawaited(
+        tester.element(find.byType(HomeScreen)).pushNamed(Routes.editor),
+      );
+      await settle(tester);
+      expect(editors, findsOneWidget);
+    }
+
+    /// [open] was opened while [photos] were on their way to a new project. It
+    /// is untouched ([file] is its text from before), and one Back leads to
+    /// Home, which lists the new project.
+    Future<void> expectBoth(
+      WidgetTester tester,
+      ProviderContainer container, {
+      required String open,
+      required String file,
+      required List<String> photos,
+    }) async {
+      final tiles = Directory('${tmp.path}/projects').listSync().length;
+      expect(tester.takeException(), isNull);
+      expect(fileOf(open), file);
+      expect(container.read(editorControllerProvider).project, onDisk(open));
+      expect(editors, findsOneWidget);
+      final made = repo.saves.single.id;
+      expect(made, isNot(open));
+      expect(_photos(onDisk(made)), photos);
+
+      await backToHome(tester);
+      expect(cover, findsNothing);
+      expect(tileOn(HomeScreen, 'Untitled'), findsOneWidget);
+      expect(tilesOn(HomeScreen), findsNWidgets(tiles));
+    }
+
+    for (final flow in _Flow.values) {
+      testWidgets('${flow.label}: Home is covered while they are imported', (
+        tester,
+      ) async {
+        final pick = _HeldPick();
+        final container = await pumpHome(tester, pick);
+        await start(tester, flow, pick);
+        final loadId = container.read(editorControllerProvider).loadId;
+
+        Future<void> expectCovered(String after) async {
+          await settle(tester);
+          expect(cover, findsOneWidget, reason: after);
+          expect(find.byType(CircularProgressIndicator), findsOneWidget);
+          expect(repo.loads, 0, reason: after);
+          expect(
+            container.read(editorControllerProvider).loadId,
+            loadId,
+            reason: after,
+          );
+          expect(pick.asked, 1, reason: after);
+          expect(find.byType(BottomSheet), findsNothing, reason: after);
+          expect(find.byType(Drawer), findsNothing, reason: after);
+          expect(editors, findsNothing, reason: after);
+        }
+
+        await expectCovered('the start');
+        for (final (what, finder) in [
+          ('a tile', tileOn(HomeScreen)),
+          ('New project', find.text('New project')),
+          ('Open a photo', find.text('Open a photo')),
+          ('the menu button', find.byIcon(Icons.menu)),
+        ]) {
+          await tester.tapAt(tester.getCenter(finder));
+          await expectCovered('a tap on $what');
+        }
+        await tester.dragFrom(const Offset(2, 450), const Offset(300, 0));
+        await expectCovered('a swipe from the left edge');
+      });
+
+      for (final failed in [false, true]) {
+        testWidgets('${flow.label}: Home can be used again after a pick that '
+            '${failed ? 'failed' : 'was cancelled'}', (tester) async {
+          final pick = _HeldPick();
+          final container = await pumpHome(tester, pick);
+          await start(tester, flow, pick);
+
+          failed ? pick.fail() : pick.done([]);
+          await settle(tester);
+          if (flow == _Flow.grid) await backToHome(tester);
+          expect(cover, findsNothing);
+          expect(editors, findsNothing);
+          expect(repo.saves, isEmpty);
+
+          await tapTile(tester, container, HomeScreen);
+          await settle(tester);
+          expect(find.byType(EditorScreen), findsOneWidget);
+          expect(shown(container), ['one']);
+          expect(tester.takeException(), isNull);
+        });
+      }
+
+      testWidgets('${flow.label}: Home stays covered during the first save, '
+          'and the editor opens on the last photo', (tester) async {
+        final photos = [
+          for (final (i, (w, h)) in [
+            (40, 20),
+            if (flow == _Flow.grid) (20, 40),
+          ].indexed)
+            (File('${tmp.path}/$i.png')..writeAsBytesSync(
+                  img.encodePng(img.Image(width: w, height: h)),
+                ))
+                .path,
+        ];
+        final pick = _HeldPick();
+        final container = await pumpHome(tester, pick);
+        await start(tester, flow, pick);
+        final loadId = container.read(editorControllerProvider).loadId;
+
+        final hold = repo.saveHold = Completer<void>();
+        pick.done(photos);
+        await untilSaved(tester);
+        await settle(tester);
+        expect(cover, findsOneWidget);
+        await tester.tapAt(tester.getCenter(tileOn(HomeScreen)));
+        await settle(tester);
+        expect(repo.loads, 0);
+        expect(container.read(editorControllerProvider).loadId, loadId);
+        expect(editors, findsNothing);
+
+        hold.complete();
+        await settle(tester);
+        expect(find.byType(EditorScreen), findsOneWidget);
+        expect(editors, findsOneWidget);
+        final state = container.read(editorControllerProvider);
+        final layers = state.layers.cast<ImageLayer>();
+        expect(state.selectedLayerId, layers.last.id);
+        expect(onDisk(state.project.id), state.project);
+        expect(_photos(state.project), photos);
+        // Each photo was measured: it fills the canvas, or its cell.
+        switch (flow) {
+          case _Flow.photo:
+            expect(state.project.canvasWidth, 40);
+            expect(state.project.canvasHeight, 20);
+            expect(layers.single.transform.scale, 40 / kLayerFitBoxSide);
+          case _Flow.grid:
+            expect(layers.map((l) => l.cellId), ['c0', 'c1']);
+            for (final (layer, size) in [
+              (layers.first, const Size(40, 20)),
+              (layers.last, const Size(20, 40)),
+            ]) {
+              expect(
+                layer.transform,
+                placeInCell(state.project, layer.cellId!, size),
+              );
+            }
+        }
+
+        await backToHome(tester);
+        expect(tilesOn(HomeScreen), findsNWidgets(2));
+        await tapTile(tester, container, HomeScreen);
+        await settle(tester);
+        expect(shown(container), ['one']);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('${flow.label}: they are saved also when Home is gone', (
+        tester,
+      ) async {
+        final photos = ['/new/1.jpg', if (flow == _Flow.grid) '/new/2.jpg'];
+        final pick = _HeldPick();
+        final container = await pumpHome(tester, pick);
+        await start(tester, flow, pick);
+
+        await tester.pumpWidget(const SizedBox());
+        pick.done(photos);
+        await untilSaved(tester);
+        await settle(tester);
+        final made = repo.saves.single.id;
+        expect(_photos(onDisk(made)), photos);
+        expect(
+          container.read(editorControllerProvider).project.id,
+          isNot(made),
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('a second tap before the cover is up asks once, and leaves the '
+        'cover', (tester) async {
+      final pick = _HeldPick();
+      await pumpHome(tester, pick);
+      await tester.tap(find.text('Open a photo'));
+      await tester.tap(find.text('Open a photo'));
+      await settle(tester);
+      expect(pick.asked, 1);
+      expect(cover, findsOneWidget);
+    });
+
+    testWidgets('a screen reader finds the cover and not what is under it', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final pick = _HeldPick();
+      await pumpHome(tester, pick);
+      final alpha = find.semantics.byLabel(RegExp('Alpha'));
+      expect(alpha, findsOne);
+
+      await start(tester, _Flow.photo, pick);
+      expect(alpha, findsNothing);
+      expect(find.semantics.byLabel(en.working), findsOne);
+
+      pick.done([]);
+      await settle(tester);
+      expect(alpha, findsOne);
+      semantics.dispose();
+    });
+
+    testWidgets('the cover does not rebuild the page, whose banner would ask '
+        'for a new ad', (tester) async {
+      final pick = _HeldPick();
+      await pumpHome(tester, pick);
+      Element page() => tester.element(
+        find.descendant(
+          of: find.byType(HomeScreen),
+          matching: find.byType(Scaffold),
+        ),
+      );
+      final before = page();
+
+      await start(tester, _Flow.photo, pick);
+      expect(page(), same(before));
+      pick.done([]);
+      await settle(tester);
+      expect(page(), same(before));
+    });
+
+    testWidgets('the label on the cover is not underlined', (tester) async {
+      final pick = _HeldPick();
+      await pumpHome(tester, pick);
+      await start(tester, _Flow.photo, pick);
+      // What Flutter gives a text without a Material above it.
+      final style = tester.renderObject<RenderParagraph>(cover).text.style!;
+      expect(style.decoration, anyOf(isNull, TextDecoration.none));
+    });
+
+    group('with another project opened meanwhile:', () {
+      const two = ['/new/1.jpg', '/new/2.jpg'];
+
+      /// "Beta" beside Alpha: a collage with a photo in both of its cells, which
+      /// have the ids that every collage gives its cells.
+      void putBeta() => File('${tmp.path}/projects/b.json')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(jsonEncode(_beta().toJson()));
+
+      for (final (name, id) in [('a collage', 'b'), ('no collage', 'a')]) {
+        testWidgets('Photo Grid leaves it alone ($name)', (tester) async {
+          putBeta();
+          final file = jsonEncode((id == 'b' ? _beta() : _alpha()).toJson());
+          final pick = _HeldPick();
+          final container = await pumpHome(tester, pick);
+          await start(tester, _Flow.grid, pick);
+
+          await openMeanwhile(tester, container, id);
+          pick.done(two);
+          await untilSaved(tester);
+          await settle(tester);
+          await expectBoth(
+            tester,
+            container,
+            open: id,
+            file: file,
+            photos: two,
+          );
+        });
+      }
+
+      testWidgets('"Open a photo" leaves it alone', (tester) async {
+        final pick = _HeldPick();
+        final container = await pumpHome(tester, pick);
+        final file = fileOf('a');
+        await start(tester, _Flow.photo, pick);
+
+        await openMeanwhile(tester, container, 'a');
+        pick.done(['/new/1.jpg']);
+        await untilSaved(tester);
+        await settle(tester);
+        await expectBoth(
+          tester,
+          container,
+          open: 'a',
+          file: file,
+          photos: ['/new/1.jpg'],
+        );
+      });
+
+      testWidgets('"Open a photo" leaves it alone, opened during the first '
+          'save', (tester) async {
+        final pick = _HeldPick();
+        final container = await pumpHome(tester, pick);
+        final file = fileOf('a');
+        await start(tester, _Flow.photo, pick);
+
+        final hold = repo.saveHold = Completer<void>();
+        pick.done(['/new/1.jpg']);
+        await untilSaved(tester);
+        await openMeanwhile(tester, container, 'a');
+        hold.complete();
+        await settle(tester);
+        await expectBoth(
+          tester,
+          container,
+          open: 'a',
+          file: file,
+          photos: ['/new/1.jpg'],
+        );
+      });
+
+      testWidgets('"Open a photo" leaves it alone, tapped before and still '
+          'being read', (tester) async {
+        final pick = _HeldPick();
+        final container = await pumpHome(tester, pick);
+        final file = fileOf('a');
+
+        final hold = repo.loadHold = Completer<void>();
+        await tester.tap(tileOn(HomeScreen));
+        await tester.pump();
+        await start(tester, _Flow.photo, pick);
+        hold.complete();
+        await settle(tester);
+        expect(editors, findsOneWidget);
+        pick.done(['/new/1.jpg']);
+        await untilSaved(tester);
+        await settle(tester);
+        await expectBoth(
+          tester,
+          container,
+          open: 'a',
+          file: file,
+          photos: ['/new/1.jpg'],
+        );
+      });
+
+      for (final failed in [false, true]) {
+        testWidgets(
+          'a Photo Grid pick that ${failed ? 'failed' : 'was '
+                    'cancelled'} opens nothing on top of it',
+          (tester) async {
+            putBeta();
+            final toasts = recordToasts(tester);
+            final pick = _HeldPick();
+            final container = await pumpHome(tester, pick);
+            await start(tester, _Flow.grid, pick);
+
+            await openMeanwhile(tester, container, 'b');
+            failed ? pick.fail() : pick.done([]);
+            await settle(tester);
+            expect(
+              container.read(editorControllerProvider).project,
+              onDisk('b'),
+            );
+            expect(editors, findsOneWidget);
+            expect(repo.saves, isEmpty);
+            expect(toasts, [if (failed) en.importPhotoFailed]);
+
+            await backToHome(tester);
+            expect(cover, findsNothing);
+            expect(tilesOn(HomeScreen), findsNWidgets(2));
+            expect(tester.takeException(), isNull);
+          },
+        );
+      }
+    });
+  });
 }
 
 Project _alpha() => Project(
@@ -975,6 +1396,32 @@ Project _alpha() => Project(
   ],
 );
 
+/// Two photos side by side.
+Project _beta() {
+  final project = Project.empty(
+    id: 'b',
+    name: 'Beta',
+    createdAt: DateTime(2026),
+  ).copyWith(grid: GridSpec(root: gridTemplatesFor(2).first.root));
+  return project.copyWith(
+    frames: [
+      Frame(
+        id: 'b_f0',
+        layers: [
+          for (final (i, cellId) in ['c0', 'c1'].indexed)
+            ImageLayer(
+              id: 'l_$i',
+              name: 'Photo $i',
+              assetPath: '/b/$i.jpg',
+              cellId: cellId,
+              transform: placeInCell(project, cellId, null)!,
+            ),
+        ],
+      ),
+    ],
+  );
+}
+
 List<String> _texts(Project project) => [
   for (final layer in project.currentFrame.layers.whereType<TextLayer>())
     layer.text,
@@ -992,6 +1439,42 @@ class _OnePhoto implements ImageImportService {
 
   @override
   Future<String?> pickFromGallery() async => path;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The two ways to start a project with photos on Home.
+enum _Flow {
+  photo('Open a photo'),
+  grid('Photo Grid');
+
+  const _Flow(this.label);
+
+  final String label;
+}
+
+/// A gallery that stays open until the test answers it. Like the real service
+/// it answers a second call at once, with nothing.
+class _HeldPick implements ImageImportService {
+  final _answer = Completer<List<String>>();
+
+  /// How often photos were asked for.
+  int asked = 0;
+
+  void done(List<String> paths) => _answer.complete(paths);
+
+  void fail() => _answer.completeError(
+    const FileSystemException('No space left on device'),
+  );
+
+  @override
+  Future<List<String>> pickMultipleFromGallery({int? limit}) async =>
+      ++asked == 1 ? await _answer.future : const [];
+
+  @override
+  Future<String?> pickFromGallery() async =>
+      (await pickMultipleFromGallery()).firstOrNull;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

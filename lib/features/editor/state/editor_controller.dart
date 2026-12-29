@@ -245,28 +245,16 @@ class EditorController extends Notifier<EditorState> {
     );
   }
 
-  /// Places a photo into Photo Grid cell [cellId]: centred on the cell and
-  /// cover-scaled from [pixels] so it fills the cell edge to edge (the cell
-  /// clip hides the spill). Returns null when the project has no grid or no
-  /// such cell. Without [pixels] the photo lands at scale 1 - the caller could
-  /// not read its size, so leave it as imported rather than guessing.
+  /// Places a photo into Photo Grid cell [cellId], as [placeInCell] says.
+  /// Returns null when the project has no grid or no such cell.
   ImageLayer? addPhotoToCell({
     required String assetPath,
     required String cellId,
     Size? pixels,
     String photoLabel = 'Photo',
   }) {
-    final project = state.project;
-    final grid = project.grid;
-    if (grid == null) return null;
-    final rect = layoutGrid(
-      grid,
-      Size(project.canvasWidth.toDouble(), project.canvasHeight.toDouble()),
-    ).cells[cellId];
-    if (rect == null) return null;
-    final scale = pixels == null
-        ? 1.0
-        : photoCoverScale(pixels, rect.width, rect.height);
+    final transform = placeInCell(state.project, cellId, pixels);
+    if (transform == null) return null;
     final name = _nextPhotoName(photoLabel);
     return _addLayer(
       () => ImageLayer(
@@ -274,7 +262,7 @@ class EditorController extends Notifier<EditorState> {
         name: name,
         assetPath: assetPath,
         cellId: cellId,
-        transform: LayerTransform(position: rect.center, scale: scale),
+        transform: transform,
       ),
     );
   }
