@@ -5,6 +5,7 @@ import '../../core/models/grid.dart';
 import '../../core/models/layer.dart';
 import '../../core/models/layer_transform.dart';
 import '../../core/models/project.dart';
+import '../../core/rendering/canvas_geometry.dart';
 
 /// Moving a layer's content with its cell.
 ///
@@ -17,6 +18,27 @@ import '../../core/models/project.dart';
 /// distort a pan/zoom the user made inside the cell. Callers holding a drag
 /// snapshot (PG-6) get that for free by passing the project as it was when the
 /// drag started.
+
+/// Where a photo goes in cell [cellId] of [project]: centred on the cell and
+/// cover-scaled from [pixels] so it fills the cell edge to edge (the cell clip
+/// hides the spill). Null when the project has no grid or no such cell. Without
+/// [pixels] the scale is 1 - the caller could not read the photo's size, so
+/// leave it as imported rather than guessing.
+LayerTransform? placeInCell(Project project, String cellId, Size? pixels) {
+  final grid = project.grid;
+  if (grid == null) return null;
+  final rect = layoutGrid(
+    grid,
+    Size(project.canvasWidth.toDouble(), project.canvasHeight.toDouble()),
+  ).cells[cellId];
+  if (rect == null) return null;
+  return LayerTransform(
+    position: rect.center,
+    scale: pixels == null
+        ? 1
+        : photoCoverScale(pixels, rect.width, rect.height),
+  );
+}
 
 /// [transform] carried from cell rect [from] to cell rect [to]: the layer keeps
 /// its relative placement in the cell and stays covering it.

@@ -25,6 +25,7 @@ import '../../core/rendering/resample.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/theme/app_typography.dart';
+import '../../core/widgets/busy_overlay.dart';
 import '../../core/widgets/checkerboard.dart';
 import '../../core/widgets/crown_icon.dart';
 import '../../core/widgets/gradient_button.dart';
@@ -680,15 +681,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       onionFrame: _onionFrame(editor),
                     ),
                     if (_hasCutout(editor)) const _CutBadge(),
-                    if (_removingBg) const _RemovingOverlay(),
+                    if (_removingBg)
+                      BusyOverlay(label: _l10n.removingBackground),
                     if (_samBusy || _inpainting)
-                      _RemovingOverlay(
+                      BusyOverlay(
                         label: _inpainting
                             ? _l10n.fillingBackground
                             : _l10n.findingObject,
                       ),
-                    if (_merging) _RemovingOverlay(label: _l10n.mergingLayers),
-                    if (_resizing) _RemovingOverlay(label: _l10n.resizingImage),
+                    if (_merging) BusyOverlay(label: _l10n.mergingLayers),
+                    if (_resizing) BusyOverlay(label: _l10n.resizingImage),
                     // Which frame you're editing - shown in every tool while the
                     // project is animated (per-frame editing indicator, #36).
                     if (editor.project.frameCount > 1)
@@ -5406,47 +5408,6 @@ class _CutBadge extends StatelessWidget {
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 color: context.colors.greenLight,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Full-canvas overlay shown while the AI cut-out runs.
-class _RemovingOverlay extends StatelessWidget {
-  const _RemovingOverlay({this.label});
-
-  /// Null means the default "Removing background…", which cannot be a default
-  /// argument here: it is localized, so it needs a context to resolve.
-  final String? label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned.fill(
-      child: ColoredBox(
-        color: AppScrim.fill,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: 34,
-              height: 34,
-              child: CircularProgressIndicator(
-                strokeWidth: 3,
-                valueColor: AlwaysStoppedAnimation(context.colors.greenLight),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              label ?? AppLocalizations.of(context).removingBackground,
-              style: const TextStyle(
-                fontFamily: AppFonts.ui,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: AppScrim.ink,
               ),
             ),
           ],
