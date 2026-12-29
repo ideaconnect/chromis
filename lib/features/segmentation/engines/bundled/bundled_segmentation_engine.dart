@@ -5,8 +5,10 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'package:image/image.dart' as img;
 
+import '../../../../core/rendering/resample.dart';
 import '../../alpha_mask.dart';
 import '../../segmentation_engine.dart';
+import '../inpaint/fill_source.dart';
 import 'mask_tensor.dart';
 import 'ort_segmenter.dart';
 import 'segmenter.dart';
@@ -100,7 +102,7 @@ class BundledSegmentationEngine implements SegmentationEngine {
     Uint8List bytes,
     ModelConfig config,
   ) {
-    final decoded = img.decodeImage(bytes);
+    final decoded = decodeFillSource(bytes);
     if (decoded == null) {
       // String-only payload, so it crosses the isolate boundary intact.
       throw const SegmentationException(
@@ -108,35 +110,37 @@ class BundledSegmentationEngine implements SegmentationEngine {
         engineId: 'bundled',
       );
     }
-    final resized = img.copyResize(
-      decoded,
-      width: config.inputSize,
-      height: config.inputSize,
+    // A WebP still carries its EXIF orientation after decoding. The editor
+    // shows the photo turned by it, and resamplePixels reads stored pixels.
+    final upright = decoded.exif.imageIfd.hasOrientation
+        ? img.bakeOrientation(decoded)
+        : decoded;
+    // Lanczos, as rembg shrinks a photo for U²-Net. Not copyResize: it skips
+    // pixels when it shrinks.
+    final rgba = resamplePixels(
+      upright.getBytes(order: img.ChannelOrder.rgba),
+      srcWidth: upright.width,
+      srcHeight: upright.height,
+      dstWidth: config.inputSize,
+      dstHeight: config.inputSize,
+      channels: 4,
+      method: ResampleMethod.lanczos,
     );
     return (
-      tensor: MaskTensor.packTensor(
-        _rgbBytes(resized, config.inputSize),
-        config.inputSize,
-        config,
-      ),
+      tensor: MaskTensor.packTensor(_rgbBytes(rgba), config.inputSize, config),
       srcW: decoded.width,
       srcH: decoded.height,
     );
   }
 
-  /// Extracts row-major RGB bytes (3/px) from a decoded [size]×[size] image.
-  /// Uses the *normalized* channels so 16-bit and float source formats convert
-  /// to 8-bit correctly instead of truncating (p.r would be 0…65535 for uint16).
-  static Uint8List _rgbBytes(img.Image image, int size) {
-    final rgb = Uint8List(size * size * 3);
+  /// Drops the alpha byte of row-major RGBA, leaving RGB (3/px).
+  static Uint8List _rgbBytes(Uint8List rgba) {
+    final rgb = Uint8List(rgba.length ~/ 4 * 3);
     var i = 0;
-    for (var y = 0; y < size; y++) {
-      for (var x = 0; x < size; x++) {
-        final p = image.getPixel(x, y);
-        rgb[i++] = (p.rNormalized * 255).round().clamp(0, 255);
-        rgb[i++] = (p.gNormalized * 255).round().clamp(0, 255);
-        rgb[i++] = (p.bNormalized * 255).round().clamp(0, 255);
-      }
+    for (var p = 0; p < rgba.length; p += 4) {
+      rgb[i++] = rgba[p];
+      rgb[i++] = rgba[p + 1];
+      rgb[i++] = rgba[p + 2];
     }
     return rgb;
   }

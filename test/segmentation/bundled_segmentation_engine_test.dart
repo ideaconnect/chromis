@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:chromis/features/segmentation/engines/bundled/bundled_segmentation_engine.dart';
@@ -90,6 +91,61 @@ void main() {
     return file;
   }
 
+  /// Columns one pixel wide, even black and odd white. Only a resize that
+  /// counts every pixel turns them into grey.
+  File writeStripesPng(String name, int side) {
+    final image = img.Image(width: side, height: side);
+    for (final p in image) {
+      final v = p.x.isEven ? 0 : 255;
+      p
+        ..r = v
+        ..g = v
+        ..b = v;
+    }
+    return File('${tempDir.path}/$name')
+      ..writeAsBytesSync(img.encodePng(image));
+  }
+
+  File writeGreyPng(String name, int width, int height, int grey) {
+    final image = img.Image(width: width, height: height, numChannels: 1);
+    for (final p in image) {
+      p.r = grey;
+    }
+    final bytes = img.encodePng(image);
+    // Precondition: the file really has one channel.
+    expect(img.decodePng(bytes)!.numChannels, 1);
+    return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
+  }
+
+  /// An 80x40 WebP, left half red and right half blue, that its EXIF says to
+  /// show turned a quarter clockwise: red on top, blue below.
+  File writeRotatedWebP(String name) {
+    final image = img.Image(width: 80, height: 40);
+    for (final p in image) {
+      p
+        ..r = p.x < 40 ? 255 : 0
+        ..b = p.x < 40 ? 0 : 255;
+    }
+    image.exif.imageIfd.orientation = 6;
+    final bytes = img.encodeWebP(image);
+    // Precondition: the orientation is still pending after decoding.
+    final decoded = img.decodeImage(bytes)!;
+    expect(decoded.width, 80);
+    expect(decoded.exif.imageIfd.orientation, 6);
+    return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
+  }
+
+  /// The 8-bit values that plane [channel] was packed from, without the three
+  /// columns at each side, where the resize filter is cut off.
+  List<int> innerBytes(Float32List tensor, int channel) => [
+    for (var y = 0; y < 320; y++)
+      for (var x = 3; x < 317; x++)
+        ((tensor[channel * n + y * 320 + x] * u2netpConfig.std[channel] +
+                    u2netpConfig.mean[channel]) *
+                255)
+            .round(),
+  ];
+
   Float32List uniformOutput(double value) =>
       Float32List(n)..fillRange(0, n, value);
 
@@ -166,9 +222,9 @@ void main() {
     });
 
     test('2b: squash resize (both dims given, aspect dropped)', () async {
-      // 40x80 source: rows 0-39 red, rows 40-79 blue. Nearest maps a dest
-      // row to src row (destRow * 80) ~/ 320, so the split falls at dest
-      // row 160 - rows 0-149/170-319 stay clear of that boundary.
+      // 40x80 source: rows 0-39 red, rows 40-79 blue. The split falls at
+      // dest row 160, and Lanczos reads three source rows to each side of a
+      // dest row, so only rows 150-169 mix the two colours.
       final file = writeTwoToneRowsPng('squash.png', 40, 80, 40);
       final segmenter = _RecordingSegmenter(uniformOutput(0.8));
       final factory = _RecordingFactory(segmenter);
@@ -211,7 +267,7 @@ void main() {
       );
     });
 
-    test('2c: 16-bit sources convert via the normalized channels', () async {
+    test('2c: 16-bit sources are converted to 8 bits', () async {
       // 64, 128, 192 times 257 - exact uint16 values whose /65535 normalized
       // form equals 64/255, 128/255, 192/255 (65535 == 255*257), so the
       // recipe below is exact, not approximate.
@@ -247,6 +303,78 @@ void main() {
         tensor.sublist(2 * n, 3 * n),
         everyElement(closeTo(recipe(192 / 255, 2), 1e-3)),
         reason: 'B plane',
+      );
+    });
+
+    Future<Float32List> tensorFor(File file) async {
+      final segmenter = _RecordingSegmenter(uniformOutput(0.8));
+      final engine = BundledSegmentationEngine(
+        segmenterFactory: _RecordingFactory(segmenter).call,
+        bundle: availableBundle(),
+      );
+      await engine.segment(SegmentationRequest(imagePath: file.path));
+      return segmenter.inputs.single;
+    }
+
+    test('2d: a one-channel grey source fills all three planes', () async {
+      final tensor = await tensorFor(writeGreyPng('grey.png', 40, 80, 128));
+
+      for (var channel = 0; channel < 3; channel++) {
+        expect(
+          tensor.sublist(channel * n, (channel + 1) * n),
+          everyElement(closeTo(recipe(128 / 255, channel), 1e-3)),
+          reason: 'plane $channel',
+        );
+      }
+    });
+
+    test('2e: one-pixel stripes shrunk by 2 arrive as even grey', () async {
+      final tensor = await tensorFor(writeStripesPng('stripes640.png', 640));
+
+      for (var channel = 0; channel < 3; channel++) {
+        expect(
+          innerBytes(tensor, channel),
+          everyElement(anyOf(127, 128)),
+          reason: 'plane $channel',
+        );
+      }
+    });
+
+    test('2f: one-pixel stripes shrunk by 1.25 are blended', () async {
+      final tensor = await tensorFor(writeStripesPng('stripes400.png', 400));
+
+      // What Lanczos leaves of the stripes. Skipping pixels keeps pure black
+      // and white.
+      for (var channel = 0; channel < 3; channel++) {
+        final values = innerBytes(tensor, channel);
+        expect(values.reduce(min), closeTo(99, 1), reason: 'plane $channel');
+        expect(values.reduce(max), closeTo(156, 1), reason: 'plane $channel');
+      }
+    });
+
+    test('2g: a WebP is turned as its EXIF orientation says', () async {
+      final tensor = await tensorFor(writeRotatedWebP('rotated.webp'));
+
+      // The first and the last row of the red and the blue plane.
+      expect(
+        tensor.sublist(0, 320),
+        everyElement(closeTo(recipe(1.0, 0), 1e-3)),
+        reason: 'R, top row',
+      );
+      expect(
+        tensor.sublist(n - 320, n),
+        everyElement(closeTo(recipe(0.0, 0), 1e-3)),
+        reason: 'R, bottom row',
+      );
+      expect(
+        tensor.sublist(2 * n, 2 * n + 320),
+        everyElement(closeTo(recipe(0.0, 2), 1e-3)),
+        reason: 'B, top row',
+      );
+      expect(
+        tensor.sublist(3 * n - 320),
+        everyElement(closeTo(recipe(1.0, 2), 1e-3)),
+        reason: 'B, bottom row',
       );
     });
 

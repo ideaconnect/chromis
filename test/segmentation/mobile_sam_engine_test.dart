@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:chromis/features/segmentation/engines/object/mobile_sam_engine.dart';
@@ -86,6 +87,50 @@ void main() {
     final file = File('${tempDir.path}/$name');
     file.writeAsBytesSync(bytes);
     return file;
+  }
+
+  /// Columns one pixel wide, even black and odd white. Only a resize that
+  /// counts every pixel turns them into grey.
+  File writeStripesPng(String name, int width, int height) {
+    final image = img.Image(width: width, height: height);
+    for (final p in image) {
+      final v = p.x.isEven ? 0 : 255;
+      p
+        ..r = v
+        ..g = v
+        ..b = v;
+    }
+    return File('${tempDir.path}/$name')
+      ..writeAsBytesSync(img.encodePng(image));
+  }
+
+  File writeGreyPng(String name, int width, int height, int grey) {
+    final image = img.Image(width: width, height: height, numChannels: 1);
+    for (final p in image) {
+      p.r = grey;
+    }
+    final bytes = img.encodePng(image);
+    // Precondition: the file really has one channel.
+    expect(img.decodePng(bytes)!.numChannels, 1);
+    return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
+  }
+
+  /// An 80x40 WebP, left half red and right half blue, that its EXIF says to
+  /// show turned a quarter clockwise: red on top, blue below.
+  File writeRotatedWebP(String name) {
+    final image = img.Image(width: 80, height: 40);
+    for (final p in image) {
+      p
+        ..r = p.x < 40 ? 255 : 0
+        ..b = p.x < 40 ? 0 : 255;
+    }
+    image.exif.imageIfd.orientation = 6;
+    final bytes = img.encodeWebP(image);
+    // Precondition: the orientation is still pending after decoding.
+    final decoded = img.decodeImage(bytes)!;
+    expect(decoded.width, 80);
+    expect(decoded.exif.imageIfd.orientation, 6);
+    return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
   }
 
   File portraitPhoto([String name = 'portrait.png']) =>
@@ -196,9 +241,9 @@ void main() {
     test('2b: HWC data (red/blue columns, 8-bit)', () async {
       final factory = _FakeGraphFactory();
       final engine = buildEngine(factory);
-      // Columns 0-19 red, columns 20-39 blue. Resizes to 512x1024; in the
-      // linear copyResize path only resized columns 244-255 mix the two
-      // colours, so column 0 and column 511 of the resized row stay pure.
+      // Columns 0-19 red, columns 20-39 blue. Resizes to 512x1024; only
+      // resized columns 250-261 mix the two colours, so column 0 and column
+      // 511 of the resized row stay pure.
       final photo = writeTwoToneColumnsPng('two_tone.png', 40, 80, 20);
       final encoder = _FakeGraph(output: fakeEmbedding());
       final decoder = _FakeGraph(output: zeroLogits());
@@ -219,7 +264,7 @@ void main() {
       await engine.dispose();
     });
 
-    test('2c: 16-bit sources convert via the normalized channels', () async {
+    test('2c: 16-bit sources are converted to 8 bits', () async {
       final factory = _FakeGraphFactory();
       final engine = buildEngine(factory);
       final photo = write16BitSolidPng(
@@ -242,6 +287,84 @@ void main() {
       expectCloseList(hwc.sublist(hwc.length - 3), [64, 128, 192], 0.5);
 
       await engine.dispose();
+    });
+
+    Future<GraphFeed> encoderFeedFor(File file) async {
+      final factory = _FakeGraphFactory();
+      final engine = buildEngine(factory);
+      final encoder = _FakeGraph(output: fakeEmbedding());
+      factory.enqueue(MobileSamEngine.encoderAsset, encoder);
+      factory.enqueue(
+        MobileSamEngine.decoderAsset,
+        _FakeGraph(output: zeroLogits()),
+      );
+      await engine.segmentAt(file.path, [const PromptPoint(Offset(1, 1))]);
+      await engine.dispose();
+      return encoder.runFeeds.single['input_image']!;
+    }
+
+    /// One channel of a 1024x32 HWC input, without the three columns at each
+    /// side, where the resize filter is cut off.
+    List<double> innerValues(GraphFeed feed, int channel) {
+      expect(feed.shape, [32, 1024, 3]);
+      return [
+        for (var y = 0; y < 32; y++)
+          for (var x = 3; x < 1021; x++)
+            feed.data[(y * 1024 + x) * 3 + channel],
+      ];
+    }
+
+    test('2d: a one-channel grey source fills all three channels', () async {
+      final feed = await encoderFeedFor(writeGreyPng('grey.png', 40, 80, 128));
+
+      expect(feed.data.length, 1024 * 512 * 3);
+      expect(feed.data, everyElement(128.0));
+    });
+
+    test('2e: one-pixel stripes shrunk by 2 arrive as even grey', () async {
+      final feed = await encoderFeedFor(
+        writeStripesPng('stripes2048.png', 2048, 64),
+      );
+
+      for (var channel = 0; channel < 3; channel++) {
+        expect(
+          innerValues(feed, channel),
+          everyElement(anyOf(127.0, 128.0)),
+          reason: 'channel $channel',
+        );
+      }
+    });
+
+    test('2f: one-pixel stripes shrunk by 1.25 are blended', () async {
+      final feed = await encoderFeedFor(
+        writeStripesPng('stripes1280.png', 1280, 40),
+      );
+
+      // What the antialiased bilinear filter leaves of the stripes. Skipping
+      // pixels keeps pure black and white.
+      for (var channel = 0; channel < 3; channel++) {
+        final values = innerValues(feed, channel);
+        expect(values.reduce(min), closeTo(78, 1), reason: 'channel $channel');
+        expect(values.reduce(max), closeTo(177, 1), reason: 'channel $channel');
+      }
+    });
+
+    test('2g: a WebP is turned as its EXIF orientation says', () async {
+      final feed = await encoderFeedFor(writeRotatedWebP('rotated.webp'));
+
+      // The frame keeps the stored 80x40 shape, as it did with copyResize.
+      expect(feed.shape, [512, 1024, 3]);
+      final data = feed.data;
+      for (var x = 0; x < 1024; x++) {
+        final top = x * 3;
+        final bottom = (511 * 1024 + x) * 3;
+        expect(data.sublist(top, top + 3), [255, 0, 0], reason: 'top x=$x');
+        expect(data.sublist(bottom, bottom + 3), [
+          0,
+          0,
+          255,
+        ], reason: 'bottom x=$x');
+      }
     });
 
     test('3a: mask mapping (40x80 portrait, valid region 128x256)', () async {
