@@ -64,8 +64,8 @@ were:
   background" overlay, the frame badges, the crop dim, the knob outlines. A
   photo has no theme, so there is nothing to follow; reading `context.colors`
   here puts the light theme's near-black ink on a 70% dark scrim. The overlay
-  (`BusyOverlay`) also covers Home during an import: the ink goes by the scrim
-  it brings, not by what is under it.
+  (`BusyOverlay`) also covers Home during an import: its ink and its spinner
+  (`AppScrim.spinner`) go by the scrim it brings, not by what is under it.
 - **`_Splash`** matches the native splash colour, which `flutter_native_splash`
   bakes into the Android manifest and which is on screen before any Dart runs.
   Following the theme there would replace a seamless hand-off with a visible cut
@@ -1002,6 +1002,20 @@ whole `Scaffold`, in a `Stack` that is always there. In the body it would leave
 the drawer's edge swipe free, and a `Stack` that comes and goes rebuilds the
 `Scaffold`, with a new ad request each time.
 `test/persistence/reopen_project_test.dart` holds all of it.
+
+**Home also asks for a pick that was answered while Android had ended the app**
+(#123, `recoverLostPick`). `image_picker` keeps those photos until it is asked,
+and a photo from the camera is nowhere else that the user could find it. Home
+asks at its start and when the app comes to the front, each time once more 2 s
+after an empty answer, and not at all after the first answer. The start alone is
+too early: the system photo picker is a sheet, so Android starts the app again
+behind it, before anything was picked, and the plugin stores the photos only
+after the app is at the front (0.2 to 0.7 s after, on an emulator). Nothing is
+shown while it asks, and Home is never covered for it. The new project is saved
+in any case and opened only over an idle Home: `loadId` is still the one from
+the question, Home's route is on top (the side menu is part of Home), and no
+import of Home's own is running. The plugin keeps the paths in a set, so several
+photos fill their collage in no particular order.
 
 **The same document is not enough: the layer has to be the one the work read**
 (#115). An Undo does not change `loadId`, so a late result brought back what the

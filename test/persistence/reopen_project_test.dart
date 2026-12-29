@@ -21,6 +21,7 @@ import 'package:chromis/features/home/all_projects_screen.dart';
 import 'package:chromis/features/home/home_screen.dart';
 import 'package:chromis/features/home/project_repository.dart';
 import 'package:chromis/features/home/widgets/project_tile.dart';
+import 'package:chromis/features/settings/settings_screen.dart';
 import 'package:chromis/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -56,6 +57,10 @@ import '../support/test_disk.dart';
 ///
 /// And the photos that Home imports for a new project (#122): Home is covered
 /// meanwhile, and a project that is opened all the same is left alone.
+///
+/// And photos whose pick was answered while Android had ended the app (#123).
+/// Home asks for them at its start and is not covered, so the user can be
+/// anywhere when they arrive.
 void main() {
   final en = lookupAppLocalizations(const Locale('en'));
 
@@ -990,16 +995,16 @@ void main() {
       expect(editors, findsNothing);
     }
 
-    /// Waits until the first save has been asked for. The flow reads the photos
-    /// to measure them, which [io] does not wait for.
-    Future<void> untilSaved(WidgetTester tester) async {
-      for (var i = 0; i < 3000 && repo.saves.isEmpty; i++) {
+    /// Waits until save number [count] has been asked for. The flow reads the
+    /// photos to measure them, which [io] does not wait for.
+    Future<void> untilSaved(WidgetTester tester, [int count = 1]) async {
+      for (var i = 0; i < 3000 && repo.saves.length < count; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 1)),
         );
         await tester.pump();
       }
-      expect(repo.saves, isNotEmpty, reason: 'the new project is saved');
+      expect(repo.saves, hasLength(count), reason: 'the new project is saved');
     }
 
     String fileOf(String id) =>
@@ -1376,6 +1381,242 @@ void main() {
         );
       }
     });
+
+    group('lost before this start, and answered', () {
+      const lost = ['/lost/1.jpg'];
+
+      /// The lost photo is in a project of its own on disk, whatever is open.
+      /// Returns its id.
+      String expectSaved() {
+        final id = repo.saves.first.id;
+        expect(_photos(onDisk(id)), lost);
+        return id;
+      }
+
+      /// Home is on screen alone, without the cover, and lists [tiles] projects,
+      /// the one with the lost photo among them.
+      void expectHome({int tiles = 2}) {
+        expect(find.byType(HomeScreen), findsOneWidget);
+        expect(editors, findsNothing);
+        expect(cover, findsNothing);
+        expect(tilesOn(HomeScreen), findsNWidgets(tiles));
+        expect(tileOn(HomeScreen, 'Untitled'), findsNWidgets(tiles - 1));
+      }
+
+      testWidgets('on an idle Home: it opens, and Home is never covered', (
+        tester,
+      ) async {
+        final photo = File('${tmp.path}/lost.png')
+          ..writeAsBytesSync(img.encodePng(img.Image(width: 40, height: 20)));
+        final toasts = recordToasts(tester);
+        final pick = _HeldPick(lost: true);
+        final container = await pumpHome(tester, pick);
+        expect(cover, findsNothing);
+
+        final hold = repo.saveHold = Completer<void>();
+        pick.lostDone([photo.path]);
+        await untilSaved(tester);
+        await settle(tester);
+        expect(cover, findsNothing);
+        expect(editors, findsNothing);
+
+        hold.complete();
+        await settle(tester);
+        expect(find.byType(EditorScreen), findsOneWidget);
+        expect(editors, findsOneWidget);
+        final state = container.read(editorControllerProvider);
+        expect(state.project.canvasWidth, 40);
+        expect(state.project.canvasHeight, 20);
+        expect(state.selectedLayerId, state.layers.single.id);
+        expect(onDisk(state.project.id), state.project);
+        expect(_photos(state.project), [photo.path]);
+        expect(toasts, isEmpty);
+
+        await backToHome(tester);
+        expectHome();
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('with the side menu open: that is still Home', (
+        tester,
+      ) async {
+        final pick = _HeldPick(lost: true);
+        await pumpHome(tester, pick);
+        await tester.tap(find.byIcon(Icons.menu));
+        await settle(tester);
+        expect(find.byType(Drawer), findsOneWidget);
+
+        pick.lostDone(lost);
+        await untilSaved(tester);
+        await settle(tester);
+        expectSaved();
+        expect(editors, findsOneWidget);
+        await backToHome(tester);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('with a project opened from its tile: that one stays', (
+        tester,
+      ) async {
+        final pick = _HeldPick(lost: true);
+        final container = await pumpHome(tester, pick);
+        final file = fileOf('a');
+        await tapTile(tester, container, HomeScreen);
+        await settle(tester);
+
+        pick.lostDone(lost);
+        await untilSaved(tester);
+        await settle(tester);
+        await expectBoth(
+          tester,
+          container,
+          open: 'a',
+          file: file,
+          photos: lost,
+        );
+      });
+
+      testWidgets('on Home again, after a project was opened: it is listed', (
+        tester,
+      ) async {
+        final pick = _HeldPick(lost: true);
+        final container = await pumpHome(tester, pick);
+        await tapTile(tester, container, HomeScreen);
+        await settle(tester);
+        await backToHome(tester);
+
+        pick.lostDone(lost);
+        await untilSaved(tester);
+        await settle(tester);
+        expectSaved();
+        expectHome();
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+        'to the second question, with a project opened and left since '
+        'the first: it is listed',
+        (tester) async {
+          final pick = _HeldPick(lost: true);
+          final container = await pumpHome(tester, pick);
+          final asked = pick.lostAsked;
+          await tapTile(tester, container, HomeScreen);
+          // Both transitions are over before the 2 s are.
+          pick.lostDone(const []);
+          await settle(tester);
+          await tester.binding.handlePopRoute();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 500));
+          await io(tester);
+          expect(find.byType(HomeScreen), findsOneWidget);
+          expect(pick.lostAsked, asked);
+
+          pick.lostNext = lost;
+          await tester.pump(const Duration(seconds: 1));
+          expect(pick.lostAsked, asked + 1);
+          await untilSaved(tester);
+          await settle(tester);
+          expectSaved();
+          expectHome();
+          expect(tester.takeException(), isNull);
+        },
+      );
+
+      for (final during in ['the question', 'the first save']) {
+        testWidgets('with Settings opened during $during: Settings stays', (
+          tester,
+        ) async {
+          final pick = _HeldPick(lost: true);
+          await pumpHome(tester, pick);
+          final hold = repo.saveHold = Completer<void>();
+          if (during == 'the first save') {
+            pick.lostDone(lost);
+            await untilSaved(tester);
+          }
+          await tapMenuEntry(tester, 'Settings');
+          await settle(tester);
+          expect(find.byType(SettingsScreen), findsOneWidget);
+          if (during == 'the question') {
+            pick.lostDone(lost);
+            await untilSaved(tester);
+          }
+
+          hold.complete();
+          await settle(tester);
+          expectSaved();
+          expect(find.byType(SettingsScreen), findsOneWidget);
+          expect(editors, findsNothing);
+          await tester.binding.handlePopRoute();
+          await settle(tester);
+          expectHome();
+          expect(tester.takeException(), isNull);
+        });
+      }
+
+      testWidgets('with the "New project" sheet open: the sheet stays', (
+        tester,
+      ) async {
+        final pick = _HeldPick(lost: true);
+        await pumpHome(tester, pick);
+        await tester.tap(find.text('New project'));
+        await settle(tester);
+        expect(find.byType(BottomSheet), findsOneWidget);
+
+        pick.lostDone(lost);
+        await untilSaved(tester);
+        await settle(tester);
+        expectSaved();
+        expect(find.byType(BottomSheet), findsOneWidget);
+        expect(editors, findsNothing);
+        await tester.binding.handlePopRoute();
+        await settle(tester);
+        expect(find.byType(BottomSheet), findsNothing);
+        expectHome();
+        expect(tester.takeException(), isNull);
+      });
+
+      for (final flow in _Flow.values) {
+        testWidgets('while ${flow.label} waits for its pick: Home stays '
+            'covered, and the pick opens', (tester) async {
+          final pick = _HeldPick(lost: true);
+          final container = await pumpHome(tester, pick);
+          await start(tester, flow, pick);
+
+          pick.lostDone(lost);
+          await untilSaved(tester);
+          await settle(tester);
+          final saved = expectSaved();
+          expect(cover, findsOneWidget);
+          expect(editors, findsNothing);
+
+          pick.done(['/new/1.jpg']);
+          await untilSaved(tester, 2);
+          await settle(tester);
+          expect(editors, findsOneWidget);
+          final open = container.read(editorControllerProvider).project;
+          expect(open.id, isNot(saved));
+          expect(_photos(open), ['/new/1.jpg']);
+          expect(onDisk(open.id), open);
+
+          await backToHome(tester);
+          expectHome(tiles: 3);
+          expect(tester.takeException(), isNull);
+        });
+      }
+
+      testWidgets('with Home gone: it is saved', (tester) async {
+        final pick = _HeldPick(lost: true);
+        final container = await pumpHome(tester, pick);
+        await tester.pumpWidget(const SizedBox());
+
+        pick.lostDone(lost);
+        await untilSaved(tester);
+        await settle(tester);
+        final id = expectSaved();
+        expect(container.read(editorControllerProvider).project.id, isNot(id));
+        expect(tester.takeException(), isNull);
+      });
+    });
   });
 }
 
@@ -1438,6 +1679,9 @@ class _OnePhoto implements ImageImportService {
   static const path = '/fake/photo.png';
 
   @override
+  Future<List<String>> recoverLostPick({int? limit}) async => const [];
+
+  @override
   Future<String?> pickFromGallery() async => path;
 
   @override
@@ -1456,8 +1700,18 @@ enum _Flow {
 
 /// A gallery that stays open until the test answers it. Like the real service
 /// it answers a second call at once, with nothing.
+///
+/// With [lost] the first question for lost photos stays open as well, until
+/// [lostDone]. Without it nothing was lost. The later ones get [lostNext].
 class _HeldPick implements ImageImportService {
+  _HeldPick({bool lost = false}) {
+    if (!lost) lostDone(const []);
+  }
+
   final _answer = Completer<List<String>>();
+  final _lost = Completer<List<String>>();
+  List<String> lostNext = const [];
+  int lostAsked = 0;
 
   /// How often photos were asked for.
   int asked = 0;
@@ -1467,6 +1721,12 @@ class _HeldPick implements ImageImportService {
   void fail() => _answer.completeError(
     const FileSystemException('No space left on device'),
   );
+
+  void lostDone(List<String> paths) => _lost.complete(paths);
+
+  @override
+  Future<List<String>> recoverLostPick({int? limit}) async =>
+      ++lostAsked == 1 ? await _lost.future : lostNext;
 
   @override
   Future<List<String>> pickMultipleFromGallery({int? limit}) async =>

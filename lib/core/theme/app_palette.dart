@@ -63,6 +63,10 @@ abstract final class AppScrim {
   /// always dark.
   static const Color accent = Color(0xFFF0885A);
 
+  /// The spinner on [fill]: the light green at its dark-theme value, for the
+  /// same reason. The light theme's own is 1.4:1 there over a white page (#123).
+  static const Color spinner = Color(0xFF6EE7C4);
+
   /// The live erase stroke, drawn under the finger while it moves.
   ///
   /// An `AppScrim` colour for the usual reason - it is painted on the user's

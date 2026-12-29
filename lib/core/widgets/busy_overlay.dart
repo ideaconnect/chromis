@@ -23,12 +23,12 @@ class BusyOverlay extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            SizedBox(
+            const SizedBox(
               width: 34,
               height: 34,
               child: CircularProgressIndicator(
                 strokeWidth: 3,
-                valueColor: AlwaysStoppedAnimation(context.colors.greenLight),
+                valueColor: AlwaysStoppedAnimation(AppScrim.spinner),
               ),
             ),
             const SizedBox(height: 14),

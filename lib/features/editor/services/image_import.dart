@@ -1,7 +1,7 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:pasteboard/pasteboard.dart';
@@ -45,6 +45,33 @@ class ImageImportService {
     );
     final stored = <String>[];
     for (final file in picked ?? const <XFile>[]) {
+      stored.add(await storeXFile(file));
+    }
+    return stored;
+  }
+
+  /// Asks for the photos of a pick whose answer had nowhere to go: Android ended
+  /// the app while the gallery or the camera was open, and started it again with
+  /// the result. Stores the first [limit] of them, all without one, and returns
+  /// their asset paths. Empty when nothing was lost, as on almost every start.
+  ///
+  /// The plugin keeps them in a set, so their order says nothing about the pick.
+  /// Not a pick itself: the picker can be opened while this waits (#123).
+  Future<List<String>> recoverLostPick({int? limit}) async {
+    final LostDataResponse lost;
+    try {
+      lost = await _picker.retrieveLostData();
+    } on MissingPluginException {
+      return const [];
+    } on UnimplementedError {
+      // Only Android ends an app under its own picker.
+      return const [];
+    }
+    // Before the files: next to an exception they are an empty list, not null.
+    if (lost.exception case final exception?) throw exception;
+    final files = lost.files ?? const <XFile>[];
+    final stored = <String>[];
+    for (final file in files.take(limit ?? files.length)) {
       stored.add(await storeXFile(file));
     }
     return stored;

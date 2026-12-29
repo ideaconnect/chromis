@@ -234,6 +234,11 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   while it is open, for one photo or for several, another pick does not ask for
   it and comes back empty; after a pick that threw, the next one asks again and
   its error comes through (#116).
+  `recoverLostPick` (#123): the files are stored in the order of the answer, and
+  no more than the limit are copied; an empty answer, a missing plugin and one
+  that does not have the call mean that nothing was lost; an error that the
+  plugin kept comes through although it has an empty list next to it, and so
+  does one of the call itself; a photo can be picked while the question waits.
 
 ### 1.6 Persistence - `test/persistence/`
 - **`project_repository_test.dart`** - `ProjectRepository(baseDir: tmp)`:
@@ -260,6 +265,13 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   same. A new Photo Grid: a pick that throws is reported and opens the empty
   collage, a cancelled one opens it without a message, and a failed first save is
   reported with the editor open (#116).
+  Photos lost before the start (#123): one opens like "Open a photo", two and
+  three as a collage with every cell filled, and a failed first save is reported
+  with the editor open. An error is reported once, on Home. After photos or an
+  error nothing is asked any more, also not when the app comes to the front. With
+  nothing lost, Home asks once more after 2 s and says nothing. A photo that only
+  the second question finds opens, also when the app had started behind the
+  picker and came to the front later.
 - **`load_is_not_an_edit_test.dart`** - the real `EditorScreen` with a recording
   repository, already mounted when a project is loaded: loading another project
   saves nothing and the next edit is saved; the same for a project equal to the
@@ -307,6 +319,14 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   being read when the import starts): its file and the open document are as they
   were, one editor is mounted, one Back is Home, and the new project is on disk
   and listed. A pick that was cancelled or failed then opens and saves nothing.
+  Photos lost before the start, with an answer that the test holds back (#123).
+  Home is never covered for them. On an idle Home the editor opens with the photo
+  selected and the canvas in its size, also with the side menu open. The photo is
+  only saved and listed when a project was opened from its tile (it stays as it
+  was), also after Back and between two questions; when Settings was opened,
+  before the answer or during the first save; when the "New project" sheet is
+  open; and while "Open a photo" or Photo Grid waits for its pick, which then
+  opens. It is saved also when Home is gone.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
   editor on a new project and saves nothing. From the editor it replaces that
@@ -593,6 +613,17 @@ file header says.
   This covers the Photo Grid create flow end to end (New project → Photo grid →
   count/layout/size → multi-pick fills the cells) and the tap-an-empty-cell
   import, both of which end in the picker.
+- **A photo taken or picked while Android ends the app** (#123) - the widget
+  tests have no plugin, and so not the moment at which it stores the photo. In a
+  project, Add → Take photo; with the camera open,
+  `adb shell am kill tech.idct.chromis`; `adb shell pidof tech.idct.chromis` has
+  to print nothing; then confirm the photo. The app starts, and the photo opens
+  in a new project. The photo picker leaves the app visible, and `am kill` spares
+  it then: with photos selected for a Photo Grid go to the launcher, kill the
+  app, return through Recents and tap Done. All photos are in the collage, in any
+  order.
+  After a failure the path is still in the app's
+  `shared_prefs/flutter_image_picker_shared_preference.xml`.
 - **Clipboard paste** (`_pastePhoto` → Pasteboard) - needs real clipboard image.
 - **Effects on real photographs** - the automated coverage proves the controls
   drive the model and that preview and export agree; whether a look is *good*

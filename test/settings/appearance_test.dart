@@ -6,6 +6,7 @@ import 'package:chromis/core/settings/settings_store.dart';
 import 'package:chromis/core/settings/theme_controller.dart';
 import 'package:chromis/core/theme/app_palette.dart';
 import 'package:chromis/core/theme/app_theme.dart';
+import 'package:chromis/core/widgets/busy_overlay.dart';
 import 'package:chromis/features/settings/settings_screen.dart';
 import 'package:chromis/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -286,6 +287,18 @@ void main() {
       });
     }
 
+    test('the spinner on the dim is visible over a white page', () {
+      // A graphical object, 3:1. White is the worst case: the dim lets three
+      // tenths of what it covers through.
+      final dim = Color.alphaBlend(AppScrim.fill, const Color(0xFFFFFFFF));
+      final ratio = contrast(AppScrim.spinner, dim);
+      expect(
+        ratio,
+        greaterThanOrEqualTo(3.0),
+        reason: 'it is ${ratio.toStringAsFixed(2)}:1',
+      );
+    });
+
     test('lerp lands on each palette at its own end', () {
       expect(
         AppPalette.lerp(AppPalette.dark, AppPalette.light, 0).background,
@@ -324,6 +337,22 @@ void main() {
       expect(dark.systemNavigationBarColor, AppPalette.dark.background);
     });
   });
+
+  for (final theme in [darkAppTheme, lightAppTheme]) {
+    testWidgets('the busy cover spins in the same colour in the '
+        '${theme.brightness.name} theme', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: const BusyOverlay(label: 'Working'),
+        ),
+      );
+      final spinner = tester.widget<CircularProgressIndicator>(
+        find.byType(CircularProgressIndicator),
+      );
+      expect(spinner.valueColor!.value, AppScrim.spinner);
+    });
+  }
 
   group('Settings screen', () {
     /// A [SettingsStore] that keeps the appearance in memory - see the same
