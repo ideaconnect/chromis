@@ -5,18 +5,25 @@ import 'package:image/image.dart' as img;
 /// Decodes the photo at [bytes] for the fill and mask engines, which read it
 /// with [rgbaBytes] as one byte per channel. That converts only the channel
 /// count, so a 16-bit, 1/2/4-bit or palette source is converted to 8-bit RGBA
-/// here first; an 8-bit source without a palette comes back as decoded, with
-/// no extra copy.
+/// here first.
+///
+/// The result is the photo as the editor shows it: `package:image` leaves a
+/// WebP's EXIF orientation to the caller, so it is applied here. An 8-bit
+/// source without a palette and with no orientation to apply comes back as
+/// decoded, with no extra copy.
 img.Image? decodeFillSource(Uint8List bytes) {
-  final src = img.decodeImage(bytes);
-  if (src == null || (src.format == img.Format.uint8 && !src.hasPalette)) {
-    return src;
+  var src = img.decodeImage(bytes);
+  if (src == null) return null;
+  if (src.format != img.Format.uint8 || src.hasPalette) {
+    src = src.convert(
+      format: img.Format.uint8,
+      numChannels: 4,
+      noAnimation: true,
+    );
   }
-  return src.convert(
-    format: img.Format.uint8,
-    numChannels: 4,
-    noAnimation: true,
-  );
+  return (src.exif.imageIfd.orientation ?? 1) != 1
+      ? img.bakeOrientation(src)
+      : src;
 }
 
 /// The pixels of [image], as [decodeFillSource] returns it, as row-major

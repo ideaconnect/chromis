@@ -11,6 +11,8 @@ import 'package:flutter/services.dart' show CachingAssetBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+import '../support/turned_webp.dart';
+
 /// Host tests for [BundledSegmentationEngine]: only [Segmenter.infer] touches
 /// the native runtime, so every other step - decode, squash-resize, normalized
 /// RGB extraction, the isolate hops, the typed error contract, and the
@@ -117,23 +119,9 @@ void main() {
     return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
   }
 
-  /// An 80x40 WebP, left half red and right half blue, that its EXIF says to
-  /// show turned a quarter clockwise: red on top, blue below.
-  File writeRotatedWebP(String name) {
-    final image = img.Image(width: 80, height: 40);
-    for (final p in image) {
-      p
-        ..r = p.x < 40 ? 255 : 0
-        ..b = p.x < 40 ? 0 : 255;
-    }
-    image.exif.imageIfd.orientation = 6;
-    final bytes = img.encodeWebP(image);
-    // Precondition: the orientation is still pending after decoding.
-    final decoded = img.decodeImage(bytes)!;
-    expect(decoded.width, 80);
-    expect(decoded.exif.imageIfd.orientation, 6);
-    return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
-  }
+  File turnedPhoto() =>
+      File('${tempDir.path}/turned.webp')
+        ..writeAsBytesSync(turnedRedOverBlueWebP());
 
   /// The 8-bit values that plane [channel] was packed from, without the three
   /// columns at each side, where the resize filter is cut off.
@@ -353,7 +341,7 @@ void main() {
     });
 
     test('2g: a WebP is turned as its EXIF orientation says', () async {
-      final tensor = await tensorFor(writeRotatedWebP('rotated.webp'));
+      final tensor = await tensorFor(turnedPhoto());
 
       // The first and the last row of the red and the blue plane.
       expect(
@@ -399,6 +387,30 @@ void main() {
           expect(mask.at(x, y), 255, reason: 'x=$x y=$y should be foreground');
         }
         for (var x = 22; x < mask.width; x++) {
+          expect(mask.at(x, y), 0, reason: 'x=$x y=$y should be background');
+        }
+      }
+    });
+
+    test('3b: the mask of a turned WebP has the shown size', () async {
+      final segmenter = _RecordingSegmenter(columnStepOutput(160));
+      final engine = BundledSegmentationEngine(
+        segmenterFactory: _RecordingFactory(segmenter).call,
+        bundle: availableBundle(),
+      );
+
+      final result = await engine.segment(
+        SegmentationRequest(imagePath: turnedPhoto().path),
+      );
+
+      final mask = result.mask;
+      expect(mask.width, 40);
+      expect(mask.height, 80);
+      for (var y = 0; y < 80; y++) {
+        for (var x = 0; x <= 17; x++) {
+          expect(mask.at(x, y), 255, reason: 'x=$x y=$y should be foreground');
+        }
+        for (var x = 22; x < 40; x++) {
           expect(mask.at(x, y), 0, reason: 'x=$x y=$y should be background');
         }
       }

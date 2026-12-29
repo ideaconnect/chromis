@@ -6,6 +6,8 @@ import 'package:chromis/features/segmentation/engines/inpaint/content_fill_engin
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+import '../support/turned_webp.dart';
+
 /// The image half of content-aware fill: which crop of the photo it runs on,
 /// and whether the object is actually gone from the bytes that come back.
 
@@ -82,7 +84,7 @@ int fillPaletteIndexAt(int x, int y) => (x + y * 7) % 256;
       return fillPaletteColor(fillPaletteIndexAt(x, y));
     case '16-bit RGBA':
       return fillPicturePixel(x, y);
-    default: // '16-bit RGB'
+    default: // '16-bit RGB' and 'turned WebP'
       final p = fillPicturePixel(x, y);
       return (r: p.r, g: p.g, b: p.b, a: 255);
   }
@@ -182,6 +184,13 @@ Uint8List fillSourcePaletteWithTrns() {
   return bytes;
 }
 
+/// The picture as a WebP that is shown turned by its EXIF orientation (#125).
+Uint8List fillSourceTurnedWebP() =>
+    turnedWebP(fillSourceWidth, fillSourceHeight, (x, y) {
+      final p = fillPicturePixel(x, y);
+      return (r: p.r, g: p.g, b: p.b);
+    });
+
 Uint8List fillSourceTwin(String name) {
   final image = img.Image(
     width: fillSourceWidth,
@@ -204,6 +213,7 @@ final fillSourceFixtures = <String, Uint8List Function()>{
   '16-bit RGBA': fillSource16BitRgba,
   '1-bit gray': fillSource1BitGray,
   'palette with tRNS': fillSourcePaletteWithTrns,
+  'turned WebP': fillSourceTurnedWebP,
 };
 
 final fillSourceTwinFixtures = <String, Uint8List Function()>{

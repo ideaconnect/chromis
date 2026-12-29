@@ -6,7 +6,6 @@ import 'dart:ui' show Offset;
 
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../../core/rendering/resample.dart';
@@ -212,8 +211,10 @@ class MobileSamEngine implements ObjectSegmentationEngine {
   Future<_Embedded> _ensureEmbedding(String imagePath) {
     final file = File(imagePath);
     final stat = file.statSync();
+    // v2: the embedding and the sizes are those of the photo turned by its EXIF
+    // orientation. A WebP's entry without the prefix can hold the stored size.
     final key =
-        '${stat.size}_${stat.modified.millisecondsSinceEpoch}_'
+        'v2_${stat.size}_${stat.modified.millisecondsSinceEpoch}_'
         '${imagePath.hashCode.toRadixString(16)}';
 
     final cached = _memoryCache[key];
@@ -423,17 +424,12 @@ class MobileSamEngine implements ObjectSegmentationEngine {
     final scale = inputSide / (srcW > srcH ? srcW : srcH);
     final resizedW = (srcW * scale).round().clamp(1, inputSide);
     final resizedH = (srcH * scale).round().clamp(1, inputSide);
-    // A WebP still carries its EXIF orientation after decoding. The editor
-    // shows the photo turned by it, and resamplePixels reads stored pixels.
-    final upright = (decoded.exif.imageIfd.orientation ?? 1) != 1
-        ? img.bakeOrientation(decoded)
-        : decoded;
     // Antialiased bilinear, as segment-anything makes its input with Pillow.
     // Not copyResize: it skips pixels when it shrinks.
     final rgba = resamplePixels(
-      rgbaBytes(upright),
-      srcWidth: upright.width,
-      srcHeight: upright.height,
+      rgbaBytes(decoded),
+      srcWidth: decoded.width,
+      srcHeight: decoded.height,
       dstWidth: resizedW,
       dstHeight: resizedH,
       channels: 4,
