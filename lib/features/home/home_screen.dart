@@ -25,6 +25,7 @@ import '../editor/services/image_import.dart';
 import '../editor/state/editor_controller.dart';
 import '../editor/widgets/canvas_size_sheet.dart';
 import '../go_pro/iap.dart';
+import '../grid/grid_templates.dart';
 import '../grid/widgets/grid_setup_sheet.dart';
 import 'photo_project.dart';
 import 'project_delete.dart';
@@ -61,10 +62,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// photos still have to be saved and listed.
   late final ProviderContainer _container;
 
+  /// How long after an empty answer [_askForLostPick] asks once more. The photo
+  /// is stored only after the app is at the front again: 0.2 to 0.7 s after, for
+  /// one to five photos on an emulator (#123).
+  static const _askAgainAfter = Duration(seconds: 2);
+
+  /// Asks for a lost pick when the app comes to the front. Null once there was an
+  /// answer, and nothing is asked any more.
+  AppLifecycleListener? _toFront;
+  Timer? _askAgain;
+
   @override
   void initState() {
     super.initState();
     _container = ProviderScope.containerOf(context, listen: false);
+    _toFront = AppLifecycleListener(onResume: _askForLostPick);
+    // Not here: the texts cannot be read yet.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_askForLostPick());
+    });
+  }
+
+  @override
+  void dispose() {
+    _stopAsking();
+    super.dispose();
   }
 
   /// "New project" asks what kind of document first, then branches to the
@@ -144,6 +166,69 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     await _openNew(project, loadId: loadId);
   });
 
+  /// Asks for photos that were picked or taken while Android had ended the app
+  /// (#123), and opens them. Nearly always there are none.
+  ///
+  /// Not only at the start: the system photo picker is a sheet, so Android starts
+  /// the app again behind it, before the user has picked anything. And each time
+  /// once more after [_askAgainAfter], with [since], the open document of the
+  /// first question.
+  Future<void> _askForLostPick([int? since]) async {
+    final l10n = AppLocalizations.of(context);
+    final loadId = since ?? ref.read(editorControllerProvider).loadId;
+    final List<String> paths;
+    try {
+      paths = await ref
+          .read(imageImportServiceProvider)
+          .recoverLostPick(limit: kMaxGridPhotos);
+    } catch (_) {
+      _stopAsking();
+      if (mounted) showSmToast(context, l10n.importPhotoFailed, ok: false);
+      return;
+    }
+    if (paths.isNotEmpty) {
+      _stopAsking();
+      return _openLostPick(paths, l10n: l10n, loadId: loadId);
+    }
+    if (since != null || _toFront == null) return;
+    _askAgain?.cancel();
+    _askAgain = Timer(_askAgainAfter, () => _askForLostPick(loadId));
+  }
+
+  void _stopAsking() {
+    _askAgain?.cancel();
+    _toFront?.dispose();
+    _toFront = null;
+  }
+
+  /// Makes a project of the photos at [paths]: of one as [_openPhoto] does, of
+  /// several as [_newGridProject] does. The user asked for them before this start,
+  /// so Home is not covered meanwhile and stays usable, and [_openNew] asks more
+  /// before it opens the editor. Not an [_import]: that would drop the photos
+  /// while another one runs.
+  Future<void> _openLostPick(
+    List<String> paths, {
+    required AppLocalizations l10n,
+    required int loadId,
+  }) async {
+    final photos = [for (final path in paths) await _measured(path)];
+    final project = photos.length == 1
+        ? projectFromPhoto(
+            photos.single,
+            name: l10n.untitledProject,
+            photoLabel: l10n.photoLayerDefault,
+          )
+        : collageFromPhotos(
+            photos,
+            grid: defaultGridSpec(photos.length),
+            width: Project.defaultCanvasWidth,
+            height: Project.defaultCanvasHeight,
+            name: l10n.untitledProject,
+            photoLabel: l10n.photoLayerDefault,
+          );
+    await _openNew(project, loadId: loadId, asked: false);
+  }
+
   Future<ImportedPhoto> _measured(String path) async =>
       (path: path, pixels: await decodeImageSize(path));
 
@@ -165,7 +250,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   /// The last step of an import: saves [project], and opens it if [loadId] is
   /// still the open document. If something else was opened meanwhile, that one
   /// is left alone and the new project is only listed on Home (#122).
-  Future<void> _openNew(Project project, {required int loadId}) async {
+  ///
+  /// Photos that the user has not [asked] for since the app started (#123) open
+  /// only over an idle Home as well: not over another screen or a sheet, and not
+  /// under an import that is running.
+  Future<void> _openNew(
+    Project project, {
+    required int loadId,
+    bool asked = true,
+  }) async {
     // Persist as soon as there are photos in it. The editor only auto-saves on
     // an edit made while IT is on screen, and these photos were placed before
     // it mounted - so backing straight out of a fresh collage used to lose it,
@@ -177,6 +270,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     // loading would replace the other project under its mounted editor.
     if (!mounted) return;
     if (ref.read(editorControllerProvider).loadId != loadId) return;
+    if (!asked &&
+        (_importing || !(ModalRoute.of(context)?.isCurrent ?? false))) {
+      return;
+    }
     ref.read(editorControllerProvider.notifier)
       ..loadProject(project)
       ..selectLayer(photos.lastOrNull?.id);
