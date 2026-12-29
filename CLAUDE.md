@@ -63,7 +63,9 @@ were:
 - **`AppScrim`** is chrome drawn ON the user's photo - the "removing
   background" overlay, the frame badges, the crop dim, the knob outlines. A
   photo has no theme, so there is nothing to follow; reading `context.colors`
-  here puts the light theme's near-black ink on a 70% dark scrim.
+  here puts the light theme's near-black ink on a 70% dark scrim. The overlay
+  (`BusyOverlay`) also covers Home during an import: the ink goes by the scrim
+  it brings, not by what is under it.
 - **`_Splash`** matches the native splash colour, which `flutter_native_splash`
   bakes into the Android manifest and which is on screen before any Dart runs.
   Following the theme there would replace a seamless hand-off with a visible cut
@@ -986,6 +988,20 @@ user asks - before the first `await`, and before it waits in a queue - and asks
 it toasts. Only the `finally` blocks go by `mounted`, because the busy overlay
 has to come down either way. One id per screen is not enough: a project can be
 loaded into the mounted editor and worked on there.
+
+**Home's two start flows with photos follow the same rule** (#122). "Open a
+photo" and Photo Grid used to load the new project first and add the photos to
+the open document as they came in, so a project that was opened meanwhile got
+them in its own cells. Now the project is built without the shared state
+(`features/home/photo_project.dart`), saved, and only then opened, if `loadId`
+is still the one from the tap. If it is not, the new project is only listed on
+Home. Nothing may be awaited between that check and the load. The cover over
+Home (`BusyOverlay`) is what the user sees, the check is the safety net: a tile
+tapped just before the import still opens under it. The cover lies over the
+whole `Scaffold`, in a `Stack` that is always there. In the body it would leave
+the drawer's edge swipe free, and a `Stack` that comes and goes rebuilds the
+`Scaffold`, with a new ad request each time.
+`test/persistence/reopen_project_test.dart` holds all of it.
 
 **The same document is not enough: the layer has to be the one the work read**
 (#115). An Undo does not change `loadId`, so a late result brought back what the

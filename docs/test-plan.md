@@ -277,6 +277,19 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   it was listed it says so and the tile goes. All projects left before the work
   is done: Home gets the copy when it could be written and none when the disk is
   full, and no tile stays of a project whose Delete was still running.
+  Photos picked on Home, with a pick that the test holds open (#122), for "Open a
+  photo" and for Photo Grid: Home is covered, so a tap on a tile, a start card or
+  the menu button and a swipe from the left edge do nothing; it can be used again
+  after a pick that was cancelled or failed; it stays covered while the first
+  save is held, and then the editor opens with the last photo selected and the
+  photos measured; the photos are saved also when Home is gone by then. A second
+  tap before the cover is up asks for photos once; a screen reader finds the
+  cover and nothing under it; the cover keeps Home's `Scaffold`, and its label is
+  not underlined. With another project opened meanwhile (a collage with photos in
+  the same cells, or none; before the pick ends, during the first save, or still
+  being read when the import starts): its file and the open document are as they
+  were, one editor is mounted, one Back is Home, and the new project is on disk
+  and listed. A pick that was cancelled or failed then opens and saves nothing.
 - **`test/home/drawer_new_project_test.dart`** - the side menu's "New project"
   through the real router and a recording repository. From Home it opens the
   editor on a new project and saves nothing. From the editor it replaces that
@@ -285,6 +298,12 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   disk later beside an unsaved edit of the new project (a real repository,
   #114), and a mask file it shares between two layers stays on disk after an
   erase stroke on one of them (a real stroke on real PNGs).
+- **`test/home/photo_project_test.dart`** - the projects Home makes of imported
+  photos (#122). One photo: the canvas has its size and it fills the canvas; of
+  unknown size, 1080 x 1080 and unscaled. A collage: names, paths, cells and
+  transforms as `addPhotoToCell` gives them, also with a photo of unknown size;
+  photos beyond the last cell are left out. The localized label is numbered from
+  the second photo, and no layer id meets one that the editor adds later.
 - **`settings_store_test.dart`** - `SettingsStore(baseDir: tmp)`: onboardingSeen
   default false→persist true; segmentationModelId null→persist; proEntitled;
   corrupt `settings.json` → treated as `{}` (never throws).
