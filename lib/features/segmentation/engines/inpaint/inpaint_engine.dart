@@ -374,7 +374,7 @@ Uint8List _postprocess(
     interpolation: img.Interpolation.cubic,
   );
   final src = decodeFillSource(imageBytes)!;
-  final base = src.getBytes(order: img.ChannelOrder.rgba);
+  final base = rgbaBytes(src);
   final fill = filledWindow.getBytes(order: img.ChannelOrder.rgba);
   // Only the window can contain marked pixels - it was built around their
   // bounding box - so walk it rather than the whole photo.

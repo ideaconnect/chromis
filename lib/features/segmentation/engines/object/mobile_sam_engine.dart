@@ -425,13 +425,13 @@ class MobileSamEngine implements ObjectSegmentationEngine {
     final resizedH = (srcH * scale).round().clamp(1, inputSide);
     // A WebP still carries its EXIF orientation after decoding. The editor
     // shows the photo turned by it, and resamplePixels reads stored pixels.
-    final upright = decoded.exif.imageIfd.hasOrientation
+    final upright = (decoded.exif.imageIfd.orientation ?? 1) != 1
         ? img.bakeOrientation(decoded)
         : decoded;
     // Antialiased bilinear, as segment-anything makes its input with Pillow.
     // Not copyResize: it skips pixels when it shrinks.
     final rgba = resamplePixels(
-      upright.getBytes(order: img.ChannelOrder.rgba),
+      rgbaBytes(upright),
       srcWidth: upright.width,
       srcHeight: upright.height,
       dstWidth: resizedW,

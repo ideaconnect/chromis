@@ -112,13 +112,13 @@ class BundledSegmentationEngine implements SegmentationEngine {
     }
     // A WebP still carries its EXIF orientation after decoding. The editor
     // shows the photo turned by it, and resamplePixels reads stored pixels.
-    final upright = decoded.exif.imageIfd.hasOrientation
+    final upright = (decoded.exif.imageIfd.orientation ?? 1) != 1
         ? img.bakeOrientation(decoded)
         : decoded;
     // Lanczos, as rembg shrinks a photo for U²-Net. Not copyResize: it skips
     // pixels when it shrinks.
     final rgba = resamplePixels(
-      upright.getBytes(order: img.ChannelOrder.rgba),
+      rgbaBytes(upright),
       srcWidth: upright.width,
       srcHeight: upright.height,
       dstWidth: config.inputSize,

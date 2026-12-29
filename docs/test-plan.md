@@ -97,6 +97,10 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced)
   and `forget` (empties the queue, deletes nothing, also under a running collect).
   *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
+- **`fill_source_test.dart`** - `rgbaBytes` gives the fill and mask engines
+  one RGBA byte per channel: from one (grey), two (grey and alpha), three and
+  four channels, against bytes worked out by formula, and for a decoded JPEG
+  the same bytes as `getBytes`.
 - **`content_fill_test.dart`** - `contentFillWindow` geometry: a small
   object keeps native resolution, the window clamps to the photo, an
   oversized window downscales keeping aspect, working size never exceeds
