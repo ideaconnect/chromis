@@ -1,10 +1,16 @@
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:chromis/features/segmentation/engines/inpaint/fill_source.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 /// `rgbaBytes` against bytes worked out from the formulas below, for every
-/// channel count a decoded photo can have.
+/// channel count a decoded photo can have, and `decodeFillSource` against
+/// dart:ui, which the editor shows a photo with, for every EXIF orientation.
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   const width = 7;
   const height = 5;
 
@@ -80,4 +86,28 @@ void main() {
 
     expect(rgbaBytes(decoded), decoded.getBytes(order: img.ChannelOrder.rgba));
   });
+
+  for (var orientation = 1; orientation <= 8; orientation++) {
+    test('a WebP with EXIF orientation $orientation decodes as Flutter shows '
+        'it', () async {
+      final image = picture(3, colour)..exif.imageIfd.orientation = orientation;
+      final Uint8List file = img.encodeWebP(image);
+      // Precondition: the orientation is still pending after decoding.
+      expect(img.decodeImage(file)!.exif.imageIfd.orientation, orientation);
+      final codec = await ui.instantiateImageCodec(file);
+      final shown = (await codec.getNextFrame()).image;
+      final shownBytes = await shown.toByteData(
+        format: ui.ImageByteFormat.rawStraightRgba,
+      );
+
+      final decoded = decodeFillSource(file)!;
+
+      expect(shown.width, orientation >= 5 ? height : width);
+      expect((decoded.width, decoded.height), (shown.width, shown.height));
+      expect(rgbaBytes(decoded), shownBytes!.buffer.asUint8List());
+      expect(decoded.exif.imageIfd.orientation ?? 1, 1);
+      shown.dispose();
+      codec.dispose();
+    });
+  }
 }

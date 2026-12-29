@@ -6,6 +6,8 @@ import 'package:chromis/features/segmentation/engines/object/ort_graph.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+import '../support/turned_webp.dart';
+
 /// Host tests for [InpaintEngine] (MI-GAN) with a faked [OrtGraph], as
 /// mobile_sam_engine_test.dart does for MobileSamEngine. No host test pinned
 /// the full pre/post composite before this file (#96): the fake always
@@ -90,7 +92,7 @@ int fillPaletteIndexAt(int x, int y) => (x + y * 7) % 256;
       return fillPaletteColor(fillPaletteIndexAt(x, y));
     case '16-bit RGBA':
       return fillPicturePixel(x, y);
-    default: // '16-bit RGB'
+    default: // '16-bit RGB' and 'turned WebP'
       final p = fillPicturePixel(x, y);
       return (r: p.r, g: p.g, b: p.b, a: 255);
   }
@@ -190,6 +192,13 @@ Uint8List fillSourcePaletteWithTrns() {
   return bytes;
 }
 
+/// The picture as a WebP that is shown turned by its EXIF orientation (#125).
+Uint8List fillSourceTurnedWebP() =>
+    turnedWebP(fillSourceWidth, fillSourceHeight, (x, y) {
+      final p = fillPicturePixel(x, y);
+      return (r: p.r, g: p.g, b: p.b);
+    });
+
 Uint8List fillSourceTwin(String name) {
   final image = img.Image(
     width: fillSourceWidth,
@@ -212,6 +221,7 @@ final fillSourceFixtures = <String, Uint8List Function()>{
   '16-bit RGBA': fillSource16BitRgba,
   '1-bit gray': fillSource1BitGray,
   'palette with tRNS': fillSourcePaletteWithTrns,
+  'turned WebP': fillSourceTurnedWebP,
 };
 
 final fillSourceTwinFixtures = <String, Uint8List Function()>{

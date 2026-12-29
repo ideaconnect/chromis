@@ -9,6 +9,8 @@ import 'package:flutter/services.dart' show CachingAssetBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+import '../support/turned_webp.dart';
+
 /// Host tests for [MobileSamEngine]: every branch around the two ONNX
 /// sessions runs here with a faked [OrtGraph] and no native runtime - prompt
 /// scaling into SAM's 1024 frame, the low-res mask mapping, single-flight
@@ -115,23 +117,9 @@ void main() {
     return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
   }
 
-  /// An 80x40 WebP, left half red and right half blue, that its EXIF says to
-  /// show turned a quarter clockwise: red on top, blue below.
-  File writeRotatedWebP(String name) {
-    final image = img.Image(width: 80, height: 40);
-    for (final p in image) {
-      p
-        ..r = p.x < 40 ? 255 : 0
-        ..b = p.x < 40 ? 0 : 255;
-    }
-    image.exif.imageIfd.orientation = 6;
-    final bytes = img.encodeWebP(image);
-    // Precondition: the orientation is still pending after decoding.
-    final decoded = img.decodeImage(bytes)!;
-    expect(decoded.width, 80);
-    expect(decoded.exif.imageIfd.orientation, 6);
-    return File('${tempDir.path}/$name')..writeAsBytesSync(bytes);
-  }
+  File turnedPhoto() =>
+      File('${tempDir.path}/turned.webp')
+        ..writeAsBytesSync(turnedRedOverBlueWebP());
 
   File portraitPhoto([String name = 'portrait.png']) =>
       writeSolidPng(name, 40, 80, 128, 128, 128);
@@ -350,14 +338,14 @@ void main() {
     });
 
     test('2g: a WebP is turned as its EXIF orientation says', () async {
-      final feed = await encoderFeedFor(writeRotatedWebP('rotated.webp'));
+      final feed = await encoderFeedFor(turnedPhoto());
 
-      // The frame keeps the stored 80x40 shape, as it did with copyResize.
-      expect(feed.shape, [512, 1024, 3]);
+      // The frame has the shown 40x80 shape.
+      expect(feed.shape, [1024, 512, 3]);
       final data = feed.data;
-      for (var x = 0; x < 1024; x++) {
+      for (var x = 0; x < 512; x++) {
         final top = x * 3;
-        final bottom = (511 * 1024 + x) * 3;
+        final bottom = (1023 * 512 + x) * 3;
         expect(data.sublist(top, top + 3), [255, 0, 0], reason: 'top x=$x');
         expect(data.sublist(bottom, bottom + 3), [
           0,
@@ -428,6 +416,46 @@ void main() {
           expect(mask.at(x, y), 255, reason: 'x=$x y=$y should be foreground');
         }
         for (var x = 42; x < 80; x++) {
+          expect(mask.at(x, y), 0, reason: 'x=$x y=$y should be background');
+        }
+      }
+
+      await engine.dispose();
+    });
+
+    test('3c: taps and mask are on the shown photo of a turned WebP', () async {
+      final factory = _FakeGraphFactory();
+      final engine = buildEngine(factory);
+      final photo = turnedPhoto();
+      final encoder = _FakeGraph(output: fakeEmbedding());
+      final decoder = _FakeGraph(
+        output: columnRuleLogits(
+          validCols: 128,
+          validRows: 256,
+          leftHalfCols: 64,
+        ),
+      );
+      factory.enqueue(MobileSamEngine.encoderAsset, encoder);
+      factory.enqueue(MobileSamEngine.decoderAsset, decoder);
+
+      final mask = await engine.segmentAt(photo.path, [
+        const PromptPoint(Offset(20, 70)),
+      ]);
+
+      expectCloseList(decoder.runFeeds.single['point_coords']!.data, [
+        256,
+        896,
+        0,
+        0,
+      ], 1e-3);
+      expect(mask, isNotNull);
+      expect(mask!.width, 40);
+      expect(mask.height, 80);
+      for (var y = 0; y < 80; y++) {
+        for (var x = 0; x <= 17; x++) {
+          expect(mask.at(x, y), 255, reason: 'x=$x y=$y should be foreground');
+        }
+        for (var x = 22; x < 40; x++) {
           expect(mask.at(x, y), 0, reason: 'x=$x y=$y should be background');
         }
       }
@@ -878,6 +906,40 @@ void main() {
             .length,
         2,
       );
+
+      await engine.dispose();
+    });
+
+    test('7f: an entry under the key without v2 is not read', () async {
+      final factory = _FakeGraphFactory();
+      final engine = buildEngine(factory);
+      final photo = turnedPhoto();
+      final stat = photo.statSync();
+      final oldKey =
+          '${stat.size}_${stat.modified.millisecondsSinceEpoch}_'
+          '${photo.path.hashCode.toRadixString(16)}';
+      // A full-length entry with the sizes of the stored 80x40 pixels.
+      final entry = Uint8List(16 + fakeEmbedding().lengthInBytes);
+      Int32List.view(entry.buffer, 0, 4).setAll(0, [80, 40, 1024, 512]);
+      Directory('${tempDir.path}/sam_embeddings').createSync();
+      File(
+        '${tempDir.path}/sam_embeddings/$oldKey.bin',
+      ).writeAsBytesSync(entry);
+      factory.enqueue(
+        MobileSamEngine.encoderAsset,
+        _FakeGraph(output: fakeEmbedding()),
+      );
+      factory.enqueue(
+        MobileSamEngine.decoderAsset,
+        _FakeGraph(output: zeroLogits()),
+      );
+
+      final mask = await engine.segmentAt(photo.path, [
+        const PromptPoint(Offset(20, 70)),
+      ]);
+
+      expect(factory.requestedKeys, contains(MobileSamEngine.encoderAsset));
+      expect((mask!.width, mask.height), (40, 80));
 
       await engine.dispose();
     });

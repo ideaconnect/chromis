@@ -72,7 +72,8 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   input size (every pixel of the photo counts when it is shrunk), and
   normalized NCHW RGB bytes (8-bit, 16-bit and greyscale sources, channel
   order, a WebP's EXIF orientation); the model output maps back to a mask at
-  the source resolution;
+  the source resolution, which for a WebP with an EXIF orientation is the
+  shown one (#125);
   every failure (decode, inference, model load, missing file) surfaces as a
   `SegmentationException` tagged `bundled`; the segmenter is created once
   across calls; `isAvailable` reflects whether the bundled asset loads.
@@ -85,7 +86,10 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   greyscale sources; a WebP's EXIF orientation); the decoder gets the taps
   scaled per axis with their labels and the -1 pad point, and a 256x256
   `orig_im_size`; the low-res logits map back to a source-size mask from
-  the valid region only (portrait and landscape); one encoder pass is
+  the valid region only (portrait and landscape); for a WebP with an EXIF
+  orientation the encoder frame, the taps and the mask are those of the shown
+  photo, and an entry cached under the key from before that is not read
+  (#125); one encoder pass is
   shared by `precompute` and `segmentAt` and disposed even when it
   throws; a failed pass or decoder create is retried, and one decoder
   serves every tap; embeddings are cached (two in memory, eight on disk
@@ -100,7 +104,10 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
 - **`fill_source_test.dart`** - `rgbaBytes` gives the fill and mask engines
   one RGBA byte per channel: from one (grey), two (grey and alpha), three and
   four channels, against bytes worked out by formula, and for a decoded JPEG
-  the same bytes as `getBytes`.
+  the same bytes as `getBytes`. `decodeFillSource` turns a WebP by each of the
+  eight EXIF orientations into the size and bytes `dart:ui` decodes from the
+  same file, with no orientation left on the result (#125).
+  *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
 - **`content_fill_test.dart`** - `contentFillWindow` geometry: a small
   object keeps native resolution, the window clamps to the photo, an
   oversized window downscales keeping aspect, working size never exceeds
@@ -111,7 +118,8 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   16-bit RGBA PNG, a 1-bit grayscale PNG and a palette PNG with a `tRNS`
   chunk (#96) each decode to exactly the same fill as their 8-bit RGBA
   twin: untouched outside the window, byte for byte, and alpha kept
-  everywhere.
+  everywhere. So does a WebP that is shown turned by its EXIF orientation:
+  the result has the shown size and pixels (#125).
 - **`patch_match_test.dart`** - the content-aware fill core
   (`contentAwareFill`): known pixels outside the hole never move; the
   fill matches the local region, not the whole photo; an empty hole is a
@@ -134,7 +142,9 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   `content_fill_test.dart` (#96), each pinned against its 8-bit RGBA
   twin - the recorded model input feed matches element for element, and
   the composite (unchanged outside the window, alpha kept, the fake's
-  fill inside the region) matches the twin's result.
+  fill inside the region) matches the twin's result. The same for a WebP
+  that is shown turned by its EXIF orientation, against the shown picture
+  (#125).
 - **`ort_session_options_test.dart`** - `ortSessionOptions()` turns
   KleidiAI off, both Gelu fusions off (semicolon-, not comma-,
   separated), and the CPU memory arena off (#66); every
