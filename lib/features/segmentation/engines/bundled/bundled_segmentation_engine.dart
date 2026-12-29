@@ -3,7 +3,6 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
-import 'package:image/image.dart' as img;
 
 import '../../../../core/rendering/resample.dart';
 import '../../alpha_mask.dart';
@@ -110,17 +109,12 @@ class BundledSegmentationEngine implements SegmentationEngine {
         engineId: 'bundled',
       );
     }
-    // A WebP still carries its EXIF orientation after decoding. The editor
-    // shows the photo turned by it, and resamplePixels reads stored pixels.
-    final upright = (decoded.exif.imageIfd.orientation ?? 1) != 1
-        ? img.bakeOrientation(decoded)
-        : decoded;
     // Lanczos, as rembg shrinks a photo for U²-Net. Not copyResize: it skips
     // pixels when it shrinks.
     final rgba = resamplePixels(
-      rgbaBytes(upright),
-      srcWidth: upright.width,
-      srcHeight: upright.height,
+      rgbaBytes(decoded),
+      srcWidth: decoded.width,
+      srcHeight: decoded.height,
       dstWidth: config.inputSize,
       dstHeight: config.inputSize,
       channels: 4,
