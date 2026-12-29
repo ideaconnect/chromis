@@ -69,8 +69,10 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   min-max normalize + bilinear upscale + quantize; `ModelConfig` defaults.
 - **`bundled_segmentation_engine_test.dart`** - `BundledSegmentationEngine.
   segment` with a faked `Segmenter`: decode, squash-resize to the model's
-  input size, and normalized NCHW RGB bytes (8- and 16-bit sources, channel
-  order); the model output maps back to a mask at the source resolution;
+  input size (every pixel of the photo counts when it is shrunk), and
+  normalized NCHW RGB bytes (8-bit, 16-bit and greyscale sources, channel
+  order, a WebP's EXIF orientation); the model output maps back to a mask at
+  the source resolution;
   every failure (decode, inference, model load, missing file) surfaces as a
   `SegmentationException` tagged `bundled`; the segmenter is created once
   across calls; `isAvailable` reflects whether the bundled asset loads.
@@ -79,8 +81,9 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   values clamp to 0/255, and width/height/row-major order are kept.
 - **`mobile_sam_engine_test.dart`** - `MobileSamEngine` with a faked
   `OrtGraph`: the encoder gets the photo at longest side 1024 as HWC RGB
-  0..255 (8- and 16-bit sources); the decoder gets the taps scaled per
-  axis with their labels and the -1 pad point, and a 256x256
+  0..255 (every pixel of the photo counts when it is shrunk; 8-bit, 16-bit and
+  greyscale sources; a WebP's EXIF orientation); the decoder gets the taps
+  scaled per axis with their labels and the -1 pad point, and a 256x256
   `orig_im_size`; the low-res logits map back to a source-size mask from
   the valid region only (portrait and landscape); one encoder pass is
   shared by `precompute` and `segmentAt` and disposed even when it
@@ -94,6 +97,10 @@ identity short-circuit + fixed compose order (brightness∘contrast∘saturation
   preserved); `SupersededMaskCollector` queue/collect (deletes only unreferenced)
   and `forget` (empties the queue, deletes nothing, also under a running collect).
   *(needs `TestWidgetsFlutterBinding` for `dart:ui`, still host-only.)*
+- **`fill_source_test.dart`** - `rgbaBytes` gives the fill and mask engines
+  one RGBA byte per channel: from one (grey), two (grey and alpha), three and
+  four channels, against bytes worked out by formula, and for a decoded JPEG
+  the same bytes as `getBytes`.
 - **`content_fill_test.dart`** - `contentFillWindow` geometry: a small
   object keeps native resolution, the window clamps to the photo, an
   oversized window downscales keeping aspect, working size never exceeds

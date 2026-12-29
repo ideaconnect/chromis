@@ -94,7 +94,7 @@ def sam_mask(img: Image.Image, point: tuple[int, int]) -> np.ndarray:
     emb = enc.run(["image_embeddings"], {"input_image": hwc})[0]
 
     dec = _session("mobile_sam_decoder.onnx")
-    # Prompt coords live in the RESIZED frame (mobile_sam_engine.dart:123).
+    # Prompt coords live in the RESIZED frame (mobile_sam_engine.dart:125).
     px, py = point[0] * scale, point[1] * scale
     out = dec.run(
         ["low_res_masks"],
@@ -110,7 +110,7 @@ def sam_mask(img: Image.Image, point: tuple[int, int]) -> np.ndarray:
     logits = np.asarray(out).reshape(LOW_RES, LOW_RES)
 
     # The logit grid maps the PADDED 1024² frame, so only its top-left
-    # (resized/4) region is valid (mobile_sam_engine.dart:458).
+    # (resized/4) region is valid (mobile_sam_engine.dart:467).
     vu = rw / 4.0
     vv = rh / 4.0
     ys = np.linspace(0, vv - 1, src_h, dtype=np.float32)
