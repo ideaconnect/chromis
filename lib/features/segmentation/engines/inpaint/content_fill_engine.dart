@@ -110,7 +110,7 @@ Uint8List? _fill(Uint8List imageBytes, AlphaMask region) {
   final win = contentFillWindow(imageW, imageH, box.x, box.y, box.w, box.h);
   if (win.w <= 0 || win.h <= 0) return null;
 
-  final base = src.getBytes(order: img.ChannelOrder.rgba);
+  final base = rgbaBytes(src);
   final workW = win.workW;
   final workH = win.workH;
   final n = workW * workH;

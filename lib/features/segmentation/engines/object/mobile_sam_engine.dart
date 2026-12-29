@@ -9,7 +9,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../../core/rendering/resample.dart';
 import '../../alpha_mask.dart';
+import '../inpaint/fill_source.dart';
 import 'ort_graph.dart';
 
 /// One prompt point in SOURCE-image pixel coordinates.
@@ -412,7 +414,7 @@ class MobileSamEngine implements ObjectSegmentationEngine {
   /// Decode + resize (longest side [inputSide], aspect kept) + pack to HWC
   /// float32 RGB 0..255 - the exact encoder input contract.
   static _PreparedInput _prepareInput(Uint8List bytes) {
-    final decoded = img.decodeImage(bytes);
+    final decoded = decodeFillSource(bytes);
     if (decoded == null) {
       throw StateError('could not decode the photo');
     }
@@ -421,21 +423,28 @@ class MobileSamEngine implements ObjectSegmentationEngine {
     final scale = inputSide / (srcW > srcH ? srcW : srcH);
     final resizedW = (srcW * scale).round().clamp(1, inputSide);
     final resizedH = (srcH * scale).round().clamp(1, inputSide);
-    final resized = img.copyResize(
-      decoded,
-      width: resizedW,
-      height: resizedH,
-      interpolation: img.Interpolation.linear,
+    // A WebP still carries its EXIF orientation after decoding. The editor
+    // shows the photo turned by it, and resamplePixels reads stored pixels.
+    final upright = (decoded.exif.imageIfd.orientation ?? 1) != 1
+        ? img.bakeOrientation(decoded)
+        : decoded;
+    // Antialiased bilinear, as segment-anything makes its input with Pillow.
+    // Not copyResize: it skips pixels when it shrinks.
+    final rgba = resamplePixels(
+      rgbaBytes(upright),
+      srcWidth: upright.width,
+      srcHeight: upright.height,
+      dstWidth: resizedW,
+      dstHeight: resizedH,
+      channels: 4,
+      method: ResampleMethod.bilinear,
     );
     final hwc = Float32List(resizedH * resizedW * 3);
     var i = 0;
-    for (var y = 0; y < resizedH; y++) {
-      for (var x = 0; x < resizedW; x++) {
-        final p = resized.getPixel(x, y);
-        hwc[i++] = p.rNormalized * 255;
-        hwc[i++] = p.gNormalized * 255;
-        hwc[i++] = p.bNormalized * 255;
-      }
+    for (var p = 0; p < rgba.length; p += 4) {
+      hwc[i++] = rgba[p].toDouble();
+      hwc[i++] = rgba[p + 1].toDouble();
+      hwc[i++] = rgba[p + 2].toDouble();
     }
     return _PreparedInput(
       hwc: hwc,
