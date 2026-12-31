@@ -387,6 +387,11 @@ full-bleed and as a 60%-scaled cut-out on a transparent background.
 *Mutation-checked: flattening JPG onto black and dropping the output scale each
 fail exactly one of these.*
 
+`test/export/export_format_test.dart` taps Save on the real `ExportScreen` and
+then another format chip while the picture renders: the file name, the MIME type
+and the first bytes are all of the format chosen at Save, for PNG, JPG and WebP.
+Share takes the three from the same `_render()` and has no test of its own.
+
 ### 1.10 Visual regression - `test/rendering/project_render_golden_test.dart`
 Four goldens driven through `ProjectRenderer` itself, so a golden **is** an
 export: all five bubble formats; compositing (shadow / rotation / opacity /
