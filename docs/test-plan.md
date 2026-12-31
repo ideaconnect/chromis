@@ -455,6 +455,10 @@ had not: the corner handles lost the gesture arena to the crop body, and a
 source under 16px inverted a `clamp` range. Both were real, neither was the
 reported crash.
 
+In a collage of two landscape photos side by side, one is cropped to its top
+half: it still covers its cell, and Reset crop gives back its old scale and
+place (#136).
+
 ### 1.13 Layer scale + rotation - `test/editor/layer_transform_sliders_test.dart`
 The Adjust panel's Scale and Rotation sliders, driven through the real
 `EditorScreen`: a text or bubble layer gets them (Adjust used to answer anything
@@ -513,6 +517,16 @@ the test beside it has the numbers for one that had not. A border slider dragged
 to its end and back is one undo step that moves nothing. Cells without an area
 (wide borders on a small canvas) take no photo's scale to 0, and are covered as
 soon as they have one again. A new border color changes no layer.
+
+A new crop changes the photo's shape and not the cell (#136). Every collage
+photo, as placed and turned by 10 and by 90 degrees, is cropped five ways with
+`setImageCrop` (to the left, right or top half, and a tenth off the top or the
+right), covers its cell from the middle, and comes back with the full rect. A
+panned photo keeps its offset from the middle of the cell, times the factor of
+its zoom, and is moved where that would not cover. A photo in no cell, of an
+unknown size or in a cell without an area is only cropped. A crop and its reset
+are two undo steps, and the crop a photo has already is none. A photo that was
+left with a bare strip covers its cell after the next crop or Reset crop.
 
 On the real `EditorCanvas`: the shape comes from the photo's file, a file that
 could not be read is tried again when the project is opened again, and a photo
