@@ -199,6 +199,13 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   nothing else (edit, undo, redo, `setTool`, `selectLayer`, `selectFrame`).
 - Canvas: `setCanvasSize` (no-op unchanged; scaleContent scales pos/scale; clamp),
   `cropCanvas` centered, `cropCanvasRect` shift + no-op identical.
+  On a collage all three also carry the photos to their new cells (#130), which
+  is `test/grid/canvas_change_test.dart`: every photo covers its cell in every
+  layout and every frame, hidden or not, and the grid stays as it was; a panned
+  and zoomed photo, a caption and a bubble keep their place in the cell; a layer
+  in no cell, or in one the grid does not have, moves as in an ordinary project,
+  and so does a photo whose cell has no room on a small canvas; one Undo gives
+  the collage back; and an export after Canvas size shows no border colour.
 - Frames (dead UI but live logic): `addFrame`/`deleteFrame`(≥1)/`duplicateFrame`/
   `reorderFrame`/`selectFrame` bounds.
 - `isMaskReferenced` (live project OR any undo/redo snapshot).
