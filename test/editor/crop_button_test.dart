@@ -1,15 +1,19 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:chromis/core/models/grid.dart';
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/core/models/project.dart';
 import 'package:chromis/core/theme/app_theme.dart';
 import 'package:chromis/features/editor/editor_screen.dart';
+import 'package:chromis/features/editor/layer_bounds.dart';
 import 'package:chromis/features/editor/state/editor_controller.dart';
 import 'package:chromis/features/editor/state/editor_tool.dart';
 import 'package:chromis/features/editor/widgets/crop_overlay.dart';
 import 'package:chromis/features/editor/widgets/project_canvas.dart';
 import 'package:chromis/features/go_pro/iap.dart';
+import 'package:chromis/features/grid/grid_templates.dart';
+import 'package:chromis/features/home/photo_project.dart';
 import 'package:chromis/features/home/project_repository.dart';
 import 'package:chromis/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -101,6 +105,9 @@ void main() {
     Size surface = const Size(412, 915),
     Rect crop = const Rect.fromLTRB(0, 0, 1, 1),
     double textScale = 1.0,
+    // Opened with its first photo selected, in place of a new project with
+    // [assetPath] added.
+    Project? project,
   }) async {
     setSurface(tester, surface);
     final container = ProviderContainer(
@@ -114,8 +121,11 @@ void main() {
     );
     addTearDown(container.dispose);
     final controller = container.read(editorControllerProvider.notifier);
-    controller.loadProject(Project.empty(id: 'p'));
-    final layer = controller.addImageLayer(assetPath: assetPath, name: 'Photo');
+    controller.loadProject(project ?? Project.empty(id: 'p'));
+    final layer = project == null
+        ? controller.addImageLayer(assetPath: assetPath, name: 'Photo')
+        : project.currentFrame.layers.first;
+    controller.selectLayer(layer.id);
     if (crop != const Rect.fromLTRB(0, 0, 1, 1)) {
       controller.setImageCrop(layer.id, crop);
     }
@@ -215,6 +225,75 @@ void main() {
     expect(layer.cropRect.right, closeTo(0.75, 0.01));
     expect(layer.cropRect.bottom, closeTo(0.75, 0.01));
     expect(find.text('Photo cropped'), findsOneWidget);
+  });
+
+  testWidgets('a photo in a collage covers its cell after a crop and a reset', (
+    tester,
+  ) async {
+    // Two landscape photos side by side: cells far higher than wide.
+    const pixels = Size(640, 480);
+    final board = collageFromPhotos(
+      List.filled(2, (path: smallPng, pixels: pixels)),
+      grid: GridSpec(
+        root: gridTemplatesFor(
+          2,
+        ).singleWhere((t) => t.label == 'Side by side').root,
+      ),
+      width: 1080,
+      height: 1080,
+      name: 'Collage',
+      photoLabel: 'Photo',
+    );
+    final container = await pumpEditor(tester, smallPng, project: board);
+    // Without the size a photo is only cropped.
+    expect(await pumpReal(tester), isEmpty);
+    final controller = container.read(editorControllerProvider.notifier);
+    expect(controller.photoPixels[smallPng], pixels);
+
+    final placed = selected(container).transform;
+    final cell = layoutGrid(
+      board.grid!,
+      const Size.square(1080),
+    ).cells[selected(container).cellId]!;
+    void expectCovered() {
+      final layer = selected(container);
+      final size = layerLogicalSize(layer, imagePixels: pixels);
+      final photo = Rect.fromCenter(
+        center: layer.transform.position,
+        width: size.width,
+        height: size.height,
+      );
+      expect(photo.inflate(1e-6).intersect(cell), cell);
+    }
+
+    expect(placed.scale, closeTo(3.2, 1e-9));
+
+    await tester.tap(find.text('Crop photo'));
+    expect(await pumpReal(tester), isEmpty);
+    // Half the height off the bottom. The left half would cover as it is.
+    final preview = previewRect(tester);
+    final handle = tester.getRect(find.byKey(cropHandleKeys.bottomRight));
+    await tester.dragFrom(
+      handle.center - const Offset(5, 5),
+      Offset(0, -preview.height / 2),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Done'));
+    expect(await pumpReal(tester), isEmpty);
+
+    expect(selected(container).cropRect.bottom, closeTo(0.5, 0.01));
+    expectCovered();
+    expect(selected(container).transform.scale, closeTo(6.4, 0.1));
+
+    await tester.tap(find.text('Reset crop'));
+    await tester.pump();
+    expect(selected(container).isCropped, isFalse);
+    expectCovered();
+    expect(selected(container).transform.scale, closeTo(placed.scale, 1e-9));
+    expect(
+      (selected(container).transform.position - placed.position).distance,
+      closeTo(0, 1e-6),
+    );
   });
 
   testWidgets('dragging the crop body moves it without resizing', (

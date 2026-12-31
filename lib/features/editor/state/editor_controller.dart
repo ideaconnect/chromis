@@ -765,9 +765,12 @@ class EditorController extends Notifier<EditorState> {
   );
 
   /// Sets the per-layer crop (normalized 0..1 image coords) for an image layer;
-  /// pass the full rect to clear it.
-  void setImageCrop(String id, Rect crop) =>
-      _updateLayer(id, image: (l) => l.copyWith(cropRect: crop));
+  /// pass the full rect to clear it. In a collage cell the photo is fitted
+  /// again, and keeps its zoom over "just covers the cell" (see [cropInCell]).
+  void setImageCrop(String id, Rect crop) => _updateLayer(
+    id,
+    image: (l) => cropInCell(state.project, l, crop, photoPixels: photoPixels),
+  );
 
   /// Replaces the layer's source photo (e.g. after generative fill), keeping its
   /// transform, mask, crop and adjustments.
