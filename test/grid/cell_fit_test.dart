@@ -381,33 +381,52 @@ void main() {
     const scale = shown / _side;
     const pixels = Size(300, 400);
 
-    /// Two portrait photos side by side, once the canvas has read their shape.
-    /// The frame around the selected photo shows that: until then it is square.
-    Future<Project> show(WidgetTester tester) async {
-      final start = _collage(_sideBySide, file.path, pixels: pixels);
-      controller()
-        ..loadProject(start)
-        ..selectLayer(start.currentFrame.layers.first.id);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: MaterialApp(
-            localizationsDelegates: AppLocalizations.localizationsDelegates,
-            supportedLocales: AppLocalizations.supportedLocales,
-            home: Scaffold(
-              body: Center(
-                child: SizedBox.square(
-                  dimension: shown,
-                  child: EditorCanvas(
-                    onEmptyTap: () {},
-                    dropPlaceholder: const SizedBox.shrink(),
-                  ),
+    /// Two portrait photos side by side.
+    Project board() => _collage(_sideBySide, file.path, pixels: pixels);
+
+    Future<void> mount(WidgetTester tester) => tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: Center(
+              child: SizedBox.square(
+                dimension: shown,
+                child: EditorCanvas(
+                  onEmptyTap: () {},
+                  dropPlaceholder: const SizedBox.shrink(),
                 ),
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
+
+    Future<void> until(
+      WidgetTester tester,
+      bool Function() done,
+      String what,
+    ) async {
+      for (var round = 0; round < 500 && !done(); round++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(done(), isTrue, reason: '$what never came');
+    }
+
+    /// [board], once the canvas has read the photos' shape. The frame around the
+    /// selected photo shows that: until then it is square.
+    Future<Project> show(WidgetTester tester) async {
+      final start = board();
+      controller()
+        ..loadProject(start)
+        ..selectLayer(start.currentFrame.layers.first.id);
+      await mount(tester);
       final frame = find.byWidgetPredicate(
         (w) =>
             w is CustomPaint &&
@@ -419,13 +438,7 @@ void main() {
         return (size.width / size.height - 3 / 4).abs() < 1e-3;
       }
 
-      for (var round = 0; round < 500 && !measured(); round++) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump();
-      }
-      expect(measured(), isTrue, reason: 'the size of the photos never came');
+      await until(tester, measured, 'the size of the photos');
       return start;
     }
 
@@ -445,6 +458,23 @@ void main() {
       controller().setGridTemplate(_sideBySide);
       await tester.pump();
       expect(_notBack(current(), start), isEmpty);
+    });
+
+    testWidgets('a photo that could not be read is tried on the next open', (
+      tester,
+    ) async {
+      final bytes = file.readAsBytesSync();
+      file.deleteSync();
+      Size? known() => controller().photoPixels[file.path];
+      controller().loadProject(board());
+      await mount(tester);
+      await until(tester, () => known() != null, 'the answer');
+      expect(known(), Size.zero);
+
+      file.writeAsBytesSync(bytes);
+      controller().loadProject(board());
+      await tester.pump();
+      await until(tester, () => known() == pixels, 'the size');
     });
 
     testWidgets('two fingers turn a photo, and it still covers', (
