@@ -1,4 +1,4 @@
-import 'dart:ui' show Color, Offset, Size;
+import 'dart:ui' show Color, Offset, Rect, Size;
 
 import 'package:chromis/core/models/frame.dart';
 import 'package:chromis/core/models/grid.dart';
@@ -209,6 +209,7 @@ void main() {
           ids: ['l_0', 'l_1'],
           assetPath: '/merged.png',
           name: 'Photo (merged)',
+          area: Rect.fromLTWH(0, 0, 1080, 1080),
         ),
       ]);
       final layers = read(container).layers;
@@ -230,7 +231,12 @@ void main() {
         projectWith([img('l_0'), img('l_1')], h: 1920), // 1080x1920
       );
       controller.applyMerges(const [
-        MergedLayerSpec(ids: ['l_0', 'l_1'], assetPath: '/m.png', name: 'M'),
+        MergedLayerSpec(
+          ids: ['l_0', 'l_1'],
+          assetPath: '/m.png',
+          name: 'M',
+          area: Rect.fromLTWH(0, 0, 1080, 1920),
+        ),
       ]);
       final merged = read(container).layers.single as ImageLayer;
       expect(merged.transform.position, const Offset(540, 960));
@@ -249,11 +255,18 @@ void main() {
         ], grid: GridSpec(root: gridTemplatesFor(2).first.root)),
       );
       controller.applyMerges(const [
-        MergedLayerSpec(ids: ['l_0', 'l_1'], assetPath: '/m.png', name: 'M'),
+        MergedLayerSpec(
+          ids: ['l_0', 'l_1'],
+          assetPath: '/m.png',
+          name: 'M',
+          area: Rect.fromLTWH(12, 12, 522, 1056),
+        ),
       ]);
       final layers = read(container).layers;
       expect(layers.length, 2);
       expect(layers.first.cellId, 'c0');
+      expect(layers.first.transform.position, const Offset(273, 540));
+      expect(layers.first.transform.scale, closeTo(1056 / 440, 1e-9));
       expect(
         read(container).project.grid,
         isNotNull,
@@ -266,8 +279,18 @@ void main() {
         projectWith([img('l_0'), img('l_1'), img('l_2'), img('l_3')]),
       );
       controller.applyMerges(const [
-        MergedLayerSpec(ids: ['l_0', 'l_1'], assetPath: '/a.png', name: 'A'),
-        MergedLayerSpec(ids: ['l_2', 'l_3'], assetPath: '/b.png', name: 'B'),
+        MergedLayerSpec(
+          ids: ['l_0', 'l_1'],
+          assetPath: '/a.png',
+          name: 'A',
+          area: Rect.fromLTWH(0, 0, 1080, 1080),
+        ),
+        MergedLayerSpec(
+          ids: ['l_2', 'l_3'],
+          assetPath: '/b.png',
+          name: 'B',
+          area: Rect.fromLTWH(0, 0, 1080, 1080),
+        ),
       ]);
       expect(read(container).layers.length, 2);
       controller.undo();

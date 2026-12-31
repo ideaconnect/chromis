@@ -234,15 +234,29 @@ technique `_onScaleStart` already uses with `_startTransform`):
 
 ```dart
 // cell rect R0 -> R1, layer transform t0 -> t1
-final s = math.max(R1.width / R0.width, R1.height / R0.height); // cover
-t1 = t0.copyWith(
-  position: R1.center + (t0.position - R0.center) * s,
-  scale: t0.scale * s,
+// cover(R): the scale at which this photo, turned as it is, just covers R
+final s = cover(R1) / cover(R0);
+t1 = coverCell(
+  t0.copyWith(
+    position: R1.center + (t0.position - R0.center) * s,
+    scale: t0.scale * s,
+  ),
+  unit, // the photo's size at scale 1
+  R1,
 );
 ```
 
-`max` (cover) rather than `min` (contain) is what keeps a photo filling its cell. This
-needs a companion to the existing `photoFitScale`:
+The photo keeps its zoom over "just covers the cell" and the point of it in the middle
+of the cell, so a change that is taken back leaves it as it was. `coverCell` then moves
+it as far as the new cell needs. The first version had
+`s = max(R1.width / R0.width, R1.height / R0.height)`, which needs no photo size and
+zooms in at every step, on the way back too (#133). It is still what a caption, a bubble
+and a photo of unknown size get.
+
+The border width goes the same way: its slider maps from the document as it was when the
+drag began.
+
+Placing a photo needs a companion to the existing `photoFitScale`:
 
 ```dart
 /// The layer scale that makes a [pixels]-sized photo COVER a w x h cell.
@@ -259,10 +273,11 @@ share one definition.
 - Tapping a **filled** cell selects its topmost layer. `_hitTest` additionally
   requires the point to be inside the layer's cell rect, so a photo overflowing its
   cell is not tappable outside it.
-- Pan/pinch inside a cell is the existing gesture, plus a clamp: position is
-  constrained so the layer keeps covering the cell (centred on any axis where the
-  layer is smaller than the cell). Without this, a photo can be dragged out of its
-  own cell leaving a hole, which reads as a bug.
+- Pan/pinch inside a cell is the existing gesture, plus a clamp, the `coverCell` of
+  5.2: scale and position are constrained so the photo keeps covering the cell. The
+  photo's turn counts, so a twist zooms in just as far as the cell's corners need
+  (#133). Without the clamp, a photo can be dragged out of its own cell leaving a
+  hole, which reads as a bug.
 - "Add layer" from the dock assigns to the selected cell (or the first empty one);
   text and bubbles default to free layers.
 - Dragging a layer with one finger and lifting it over a different cell reassigns the

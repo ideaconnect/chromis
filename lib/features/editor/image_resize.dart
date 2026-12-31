@@ -1,5 +1,6 @@
 /// Resize image: the whole picture scaled to a new pixel size, as opposed to
-/// Canvas size, which changes the canvas around the layers.
+/// Canvas size, which changes the canvas around the free layers and gives a
+/// collage's photos new cells.
 ///
 /// Split in two because only half of it is a document edit. The geometry -
 /// canvas, transforms, grid - is pure and lives here, so the controller that

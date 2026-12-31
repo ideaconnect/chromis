@@ -5,6 +5,7 @@ import 'package:chromis/core/models/grid.dart';
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/core/models/layer_transform.dart';
 import 'package:chromis/core/models/project.dart';
+import 'package:chromis/core/rendering/canvas_geometry.dart';
 import 'package:chromis/features/grid/grid_refit.dart';
 import 'package:chromis/features/grid/grid_templates.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,7 +98,7 @@ void main() {
         layers: [photoIn('c0', from), photoIn('c1', from)],
       );
 
-      final next = applyGridSpec(project, to);
+      final next = applyGridSpec(project, to, photoPixels: const {});
       final rects = cellsOf(to);
       expect(next.grid, to);
       for (final layer in next.frames.single.layers) {
@@ -125,7 +126,7 @@ void main() {
         ],
       );
 
-      final next = applyGridSpec(project, to);
+      final next = applyGridSpec(project, to, photoPixels: const {});
       expect(next.frames.single.layers.map((l) => l.id), [
         'l_c0',
         'l_c1',
@@ -141,25 +142,77 @@ void main() {
         layers: [photoIn('c0', from), photoIn('c1', from)],
       );
 
-      final next = applyGridSpec(project, to);
+      final next = applyGridSpec(project, to, photoPixels: const {});
       expect(next.frames.single.layers, hasLength(2));
       expect(next.grid!.cellCount, 5);
     });
 
-    test('a styling-only change leaves every layer untouched', () {
-      // Border width arrives as a stream of slider ticks; re-fitting each one
-      // would walk the content across the canvas.
+    test('a color or a corner radius leaves every layer untouched', () {
       final grid = specFor(2);
       final project = collage(grid, layers: [photoIn('c0', grid)]);
 
-      final next = applyGridSpec(project, grid.copyWith(borderWidth: 60));
+      final to = grid.copyWith(
+        borderColor: const Color(0xFF112233),
+        cornerRadius: 30,
+      );
+      final next = applyGridSpec(
+        project,
+        to,
+        photoPixels: const {'/fake/c0.png': Size(300, 400)},
+      );
       expect(next.frames.single.layers, project.frames.single.layers);
+      expect(next.grid, to);
+    });
+
+    test('a layer in a cell the grid never had is a free one', () {
+      final grid = specFor(2);
+      final lost = photoIn('c0', grid).copyWith(cellId: 'c9');
+      final project = collage(grid, layers: [lost]);
+      for (final to in [
+        grid.copyWith(borderColor: const Color(0xFF112233)),
+        grid.copyWith(borderWidth: 60),
+        specFor(2, 1),
+      ]) {
+        final next = applyGridSpec(project, to, photoPixels: const {});
+        expect(next.frames.single.layers, [lost]);
+      }
+    });
+
+    test('a border width carries each photo into its cell new rect', () {
+      // The cells of a wider border are smaller, as those of another layout are.
+      const pixels = Size(300, 400);
+      final grid = specFor(2);
+      final cell = cellsOf(grid)['c0']!;
+      final project = collage(
+        grid,
+        layers: [
+          photoIn(
+            'c0',
+            grid,
+            scale: photoCoverScale(pixels, cell.width, cell.height),
+          ),
+        ],
+      );
+
+      final to = grid.copyWith(borderWidth: 60, outerMargin: 60);
+      final next = applyGridSpec(
+        project,
+        to,
+        photoPixels: const {'/fake/c0.png': pixels},
+      );
+      final moved = next.frames.single.layers.single.transform;
+      final smaller = cellsOf(to)['c0']!;
+      expect(moved.position, smaller.center);
+      expect(
+        moved.scale,
+        closeTo(photoCoverScale(pixels, smaller.width, smaller.height), 1e-9),
+      );
       expect(next.grid!.borderWidth, 60);
     });
 
     test('a project with no grid simply gains one', () {
       final plain = Project.empty(id: 'p');
-      final next = applyGridSpec(plain, specFor(2));
+      final next = applyGridSpec(plain, specFor(2), photoPixels: const {});
       expect(next.grid!.cellCount, 2);
       expect(next.frames, plain.frames);
     });
@@ -173,7 +226,7 @@ void main() {
         layers: [photoIn('c0', grid), photoIn('c1', grid)],
       );
 
-      final next = shuffleGridCells(project);
+      final next = shuffleGridCells(project, photoPixels: const {});
       final rects = cellsOf(grid);
       final layers = next.frames.single.layers;
       expect(layers.map((l) => l.cellId), ['c1', 'c2']);
@@ -186,7 +239,10 @@ void main() {
       final grid = specFor(2);
       final project = collage(grid, layers: [photoIn('c1', grid)]);
       expect(
-        shuffleGridCells(project).frames.single.layers.single.cellId,
+        shuffleGridCells(
+          project,
+          photoPixels: const {},
+        ).frames.single.layers.single.cellId,
         'c0',
       );
     });
@@ -202,11 +258,12 @@ void main() {
       expect(
         shuffleGridCells(
           collage(grid, layers: const [free]),
+          photoPixels: const {},
         ).frames.single.layers.single,
         free,
       );
       final plain = Project.empty(id: 'p');
-      expect(shuffleGridCells(plain), plain);
+      expect(shuffleGridCells(plain, photoPixels: const {}), plain);
     });
   });
 }

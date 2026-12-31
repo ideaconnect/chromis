@@ -102,9 +102,10 @@ divider exchanges weight between exactly two siblings and every other cell keeps
 its rect by construction. `layoutGrid` is the single source of cell rects, read
 by both painters, the hit-tester and the template previews. The border renders
 as a background FILL with the cells drawn on top, so gaps and the outer margin
-ARE the border. Every reshape of the partition goes through `applyGridSpec`,
-which maps content from the rects before/after (never incrementally, so drags
-cannot drift).
+ARE the border. Every reshape of the partition - another layout or photo count, a
+divider, the border width - goes through `applyGridSpec`, which maps content from
+the rects before/after. A drag maps from where it began, never from tick to tick,
+so a slider that goes too far and comes back changes nothing.
 
 The cells are shares of the canvas, so **a change of the canvas is a reshape
 too** (#130). Canvas size and both crops go through `applyCanvasSize`, beside
@@ -113,6 +114,26 @@ as in an ordinary project, and the borders keep their width. Resize image goes
 through `resizeProjectGeometry`, which also scales the borders. A cell's photo
 that is moved like a free layer no longer covers its cell, and the border colour
 shows in the gap.
+
+**A photo keeps its zoom over "just covers the cell" and the point of it that
+lies in the middle of the cell** (#133), so a change that is taken back takes its
+zoom back too. The larger axis ratio of the two cells cannot do that: it does not
+know the photo's shape, so it has to zoom in every time, 4 times after one other
+layout and back. What gets lost is the place of a photo that a person panned,
+when the new cell has no room for it.
+
+**Whatever changes a cell, or the shape of the photo in it, ends in `coverCell`**
+(`features/grid/grid_refit.dart`), and so does every gesture on such a photo. It
+is the only answer to "does this photo cover its cell", and it counts the photo's
+turn. It needs the photo's pixel size, which is in
+`EditorController.photoPixels`: `EditorCanvas` puts it there from the file's
+header, and `loadProject` clears it. The mapping functions take the sizes as a
+required argument, because a caller that forgets them still covers the cell and
+only zooms in, which no one sees in one step.
+
+Layers merged inside a cell become a picture of that cell
+(`LayerFlattener.mergeArea`), not of the canvas: that one is empty outside the
+photos, and the next layout would show it.
 
 See `docs/photo-grid-plan.md`.
 
@@ -473,8 +494,9 @@ let the panel header's 50/50 split ship past five review rounds.
 ### Resize image
 
 The top bar's size button opens one sheet with two tabs, because people look
-for both behind it. **Canvas** changes the canvas around the layers, as it
-always did. **Image** scales the whole picture: `resizeProjectGeometry`
+for both behind it. **Canvas** changes the canvas around the free layers, as it
+always did, and gives a collage's photos new cells (see Photo Grid). **Image**
+scales the whole picture: `resizeProjectGeometry`
 (`features/editor/image_resize.dart`) moves and scales every layer in every
 frame plus a collage's borders, `PhotoResampler` gives every photo new pixels,
 and `EditorController.resizeImage` commits it all as one undo step. Width and
@@ -1035,8 +1057,9 @@ after its last `await`, it is compared with what the work started from:
   (`_sameBase`), and are dropped without a toast;
 - a cut-out compares the photo only, since it replaces the mask, and says that
   it failed;
-- a merge compares its source layers by value and in order (`_sameLayers`), and
-  says that it failed;
+- a merge compares its source layers by value and in order (`_sameLayers`) and
+  the part of the canvas it drew (`mergeArea`), since another layout can change a
+  cell and leave its photos alone (#133), and says that it failed;
 - Resize image compares each photo and its mask in the controller
   (`ResampledPhoto.fromAsset` and `fromMask`), and leaves a changed one alone.
 

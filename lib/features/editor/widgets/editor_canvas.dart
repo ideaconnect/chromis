@@ -18,6 +18,7 @@ import '../../../core/theme/app_tokens.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/checkerboard.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../grid/grid_refit.dart' show coverCell;
 import '../brush_size.dart';
 import '../layer_bounds.dart';
 import '../layer_scale_curve.dart';
@@ -85,11 +86,11 @@ class EditorCanvas extends ConsumerStatefulWidget {
 }
 
 class _EditorCanvasState extends ConsumerState<EditorCanvas> {
-  /// Decoded pixel size per photo assetPath, so hit boxes and the selection
-  /// frame match the BoxFit.contain content rect instead of the full 440
-  /// square (#74). Read from the encoded header only - pixels are never
-  /// decoded here.
-  final Map<String, Size> _imageDims = {};
+  /// The photos whose pixel size is being read into
+  /// [EditorController.photoPixels]. Once it is there, hit boxes and the
+  /// selection frame match the BoxFit.contain content rect instead of the full
+  /// 440 square (#74), and a cell's photo is fitted by its real shape. Read from
+  /// the encoded header only - pixels are never decoded here.
   final Set<String> _dimsLoading = {};
 
   @override
@@ -311,7 +312,9 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
   /// full square, which is the pre-#74 behavior. Deliberately NOT timer-based
   /// (a pending zero-duration timer trips widget tests).
   void _ensureDims(String path) {
-    if (_imageDims.containsKey(path) || !_dimsLoading.add(path)) return;
+    if (_controller.photoPixels.containsKey(path) || !_dimsLoading.add(path)) {
+      return;
+    }
     unawaited(_loadDims(path));
   }
 
@@ -326,10 +329,10 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
         descriptor.height.toDouble(),
       );
       descriptor.dispose();
-      if (mounted) setState(() => _imageDims[path] = size);
+      if (mounted) setState(() => _controller.photoPixels[path] = size);
     } catch (_) {
       // Unreadable file - keep the square fallback (and don't retry).
-      if (mounted) _imageDims[path] = Size.zero;
+      if (mounted) _controller.photoPixels[path] = Size.zero;
     } finally {
       _dimsLoading.remove(path);
     }
@@ -987,11 +990,8 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
           moving: layer,
           proposed: next,
           others: editor.layers,
-          measure: (l, s) => layerLogicalSize(
-            l,
-            scale: s,
-            imagePixels: l is ImageLayer ? _imageDims[l.assetPath] : null,
-          ),
+          measure: (l, s) =>
+              layerLogicalSize(l, scale: s, imagePixels: _pixelsOf(l)),
           canvas: canvasSize,
           // A layer in a collage cell is CLIPPED to it, and a cell photo is
           // cover-scaled, so a good deal of its box is behind the neighbouring
@@ -1043,33 +1043,17 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
   /// the cell, but not out of it. Without this a photo can be dragged aside
   /// leaving a hole in the collage, which reads as a bug rather than an edit.
   ///
+  /// The same [coverCell] that carries a photo from cell to cell, so a gesture
+  /// and a new layout cannot disagree on what covers. It counts the photo's turn:
+  /// a twist zooms in just as far as the corners of the cell need.
+  ///
   /// Applies to image layers only - a caption or bubble placed in a cell is
   /// meant to be small, and is simply clipped.
   LayerTransform _clampToCell(Layer layer, LayerTransform next, Rect cell) {
     if (layer is! ImageLayer) return next;
     final unit = _sizeOfAt(layer, 1);
     if (unit.width <= 0 || unit.height <= 0) return next;
-    final minScale = math.max(
-      cell.width / unit.width,
-      cell.height / unit.height,
-    );
-    final scale = math.max(next.scale, minScale);
-    final half = Offset(unit.width * scale / 2, unit.height * scale / 2);
-    // Valid centres are those keeping both edges outside the cell; the bounds
-    // cross over when the layer is smaller than the cell, so centre it there.
-    double axis(double value, double lo, double hi, double halfExtent) {
-      final min = hi - halfExtent;
-      final max = lo + halfExtent;
-      return min > max ? (lo + hi) / 2 : value.clamp(min, max);
-    }
-
-    return next.copyWith(
-      scale: scale,
-      position: Offset(
-        axis(next.position.dx, cell.left, cell.right, half.dx),
-        axis(next.position.dy, cell.top, cell.bottom, half.dy),
-      ),
-    );
+    return coverCell(next, unit, cell);
   }
 
   void _onScaleEnd(ScaleEndDetails d) {
@@ -1135,13 +1119,14 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
     return null;
   }
 
+  /// The pixel size of [layer]'s photo, or null while it is not known.
+  Size? _pixelsOf(Layer layer) =>
+      layer is ImageLayer ? _controller.photoPixels[layer.assetPath] : null;
+
   /// [_sizeOf] at an explicit [scale] rather than the layer's own - used by the
   /// cell cover clamp, which needs the size the layer WOULD have.
-  Size _sizeOfAt(Layer layer, double scale) => layerLogicalSize(
-    layer,
-    scale: scale,
-    imagePixels: layer is ImageLayer ? _imageDims[layer.assetPath] : null,
-  );
+  Size _sizeOfAt(Layer layer, double scale) =>
+      layerLogicalSize(layer, scale: scale, imagePixels: _pixelsOf(layer));
 
   /// The layer's bounding size in canvas-logical units, including its own
   /// scale. Image layers shrink to their BoxFit.contain content rect (once the
@@ -1150,10 +1135,8 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
   ///
   /// The formula lives in `layer_bounds.dart` because the Adjust panel's
   /// placement sliders measure the layer the same way - see [layerLogicalSize].
-  Size _sizeOf(Layer layer) => layerLogicalSize(
-    layer,
-    imagePixels: layer is ImageLayer ? _imageDims[layer.assetPath] : null,
-  );
+  Size _sizeOf(Layer layer) =>
+      layerLogicalSize(layer, imagePixels: _pixelsOf(layer));
 
   // ------------------------------------------------------------ selection UI
   Widget _selectionOverlay(Layer layer, double scale) {

@@ -1,4 +1,3 @@
-import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -110,6 +109,7 @@ class EditorController extends Notifier<EditorState> {
     _undoStack.clear();
     _redoStack.clear();
     _coalesceKey = null;
+    photoPixels.clear();
     for (final frame in project.frames) {
       _bumpSeqPast(frame.id);
       for (final layer in frame.layers) {
@@ -167,6 +167,14 @@ class EditorController extends Notifier<EditorState> {
   /// ships off is one most users never find, and the guides the canvas draws
   /// say what it is doing while it does it.
   bool snapEnabled = true;
+
+  /// The pixel size of each photo by its path, as far as it was read: a photo's
+  /// shape says how it covers its cell (see [refitToCell]). `EditorCanvas` reads
+  /// the sizes from the files and puts them here, and measures with them too.
+  ///
+  /// A file that could not be read has an empty size and is not tried again,
+  /// until [loadProject] forgets them all.
+  final Map<String, Size> photoPixels = {};
 
   /// When true, layers added via the Add menu are inserted onto **every** frame
   /// (a fresh id per frame) - the basis for animating one caption across frames.
@@ -379,7 +387,15 @@ class EditorController extends Notifier<EditorState> {
     );
     if (w == project.canvasWidth && h == project.canvasHeight) return;
     if (!scaleContent) {
-      _commit(applyCanvasSize(project, w, h, free: (t) => t));
+      _commit(
+        applyCanvasSize(
+          project,
+          w,
+          h,
+          photoPixels: photoPixels,
+          free: (t) => t,
+        ),
+      );
       return;
     }
     final sx = w / project.canvasWidth;
@@ -390,6 +406,7 @@ class EditorController extends Notifier<EditorState> {
         project,
         w,
         h,
+        photoPixels: photoPixels,
         free: (t) => t.copyWith(
           position: Offset(t.position.dx * sx, t.position.dy * sy),
           scale: t.scale * layerScale,
@@ -464,6 +481,7 @@ class EditorController extends Notifier<EditorState> {
         project,
         w,
         h,
+        photoPixels: photoPixels,
         free: (t) => t.copyWith(position: t.position + shift),
       ),
     );
@@ -497,6 +515,7 @@ class EditorController extends Notifier<EditorState> {
         project,
         w,
         h,
+        photoPixels: photoPixels,
         free: (t) => t.copyWith(position: t.position + shift),
       ),
     );
@@ -758,15 +777,14 @@ class EditorController extends Notifier<EditorState> {
   /// Swaps each group of [merges] for one image layer holding its rendered
   /// pixels, in a single undo step. The replacement takes the z-slot of the
   /// LOWEST layer it replaces, so a merge never reorders the stack around it,
-  /// and inherits that layer's cell so a collage keeps its partition.
+  /// and inherits that layer's cell so a collage keeps its partition. It lies
+  /// where its picture was taken from, [MergedLayerSpec.area], at the size it was
+  /// drawn, so nothing moves.
   ///
   /// The caller renders the bytes (see `LayerFlattener`); this method only does
   /// the document surgery, which keeps the controller free of async I/O.
   void applyMerges(List<MergedLayerSpec> merges) {
     if (merges.isEmpty) return;
-    final project = state.project;
-    final scale = layerCoverScale;
-    final center = project.canvasCenter;
     // id → the merge that consumes it, so one pass over the layer list is
     // enough no matter how many groups a flatten produced.
     final owner = <String, MergedLayerSpec>{};
@@ -786,12 +804,16 @@ class EditorController extends Notifier<EditorState> {
           continue;
         }
         if (built.containsKey(merge)) continue; // already emitted, drop
+        final area = merge.area;
         final merged = ImageLayer(
           id: _newId('l'),
           name: merge.name,
           assetPath: merge.assetPath,
           cellId: layer.cellId,
-          transform: LayerTransform(position: center, scale: scale),
+          transform: LayerTransform(
+            position: area.center,
+            scale: photoCoverScale(area.size, area.width, area.height),
+          ),
         );
         built[merge] = merged;
         lastId = merged.id;
@@ -801,16 +823,6 @@ class EditorController extends Notifier<EditorState> {
     });
     if (lastId != null) selectLayer(lastId);
   }
-
-  /// The layer scale at which a canvas-sized image covers the canvas exactly.
-  double get layerCoverScale => photoFitScale(
-    Size(
-      state.project.canvasWidth.toDouble(),
-      state.project.canvasHeight.toDouble(),
-    ),
-    state.project.canvasWidth,
-    state.project.canvasHeight,
-  );
 
   /// Applies a type-specific transform to the matching layer. A callback left
   /// null means "leave that layer type unchanged".
@@ -925,11 +937,11 @@ class EditorController extends Notifier<EditorState> {
 
   // ------------------------------------------------------------- photo grid
   /// Replaces the grid, carrying every cell's content to its new rect (see
-  /// [applyGridSpec]). One undoable step; [coalesce] folds a continuous change
-  /// (a slider, a divider drag) into a single entry.
-  void setGrid(GridSpec next, {String? coalesce}) {
+  /// [applyGridSpec]). One undoable step. For a continuous change see
+  /// [setGridBorder] and [dragDivider], which map from where the drag began.
+  void setGrid(GridSpec next) {
     if (state.project.grid == next) return;
-    _commit(applyGridSpec(state.project, next), coalesce: coalesce);
+    _commit(applyGridSpec(state.project, next, photoPixels: photoPixels));
   }
 
   /// Switches to another layout of the same photo count. Cell ids are stable,
@@ -950,32 +962,41 @@ class EditorController extends Notifier<EditorState> {
     setGrid(grid.copyWith(root: defaultGridTemplate(clamped).root));
   }
 
-  /// Frame styling. Deliberately does not move cell content - see
-  /// [applyGridSpec]. Coalesced per property so a slider drag is one step.
+  /// Frame styling. A new [width] moves the cells, and their content follows
+  /// (see [applyGridSpec]). Coalesced per property so a slider drag is one step.
+  ///
+  /// Every tick of a drag maps from the document as it was when the drag began,
+  /// as [dragDivider] does. From tick to tick a photo that was panned to its edge
+  /// would be moved by the widest border and not come back with the slider.
   void setGridBorder({Color? color, double? width, double? radius}) {
-    final grid = state.project.grid;
-    if (grid == null) return;
     final group = color != null
         ? 'color'
         : width != null
         ? 'width'
         : 'radius';
-    setGrid(
-      grid.copyWith(
-        borderColor: color,
-        borderWidth: width?.clamp(0, GridSpec.maxBorderWidth),
-        // The outer frame tracks the gap, which is what "border width" reads
-        // as; a separate control for it would be a setting nobody asks for.
-        outerMargin: width?.clamp(0, GridSpec.maxOuterMargin),
-        cornerRadius: radius?.clamp(0, GridSpec.maxCornerRadius),
-      ),
-      coalesce: 'grid:$group',
+    final key = 'grid:$group';
+    // The first tick made the undo step, so that is where the drag began.
+    final base = _coalesceKey == key && _undoStack.isNotEmpty
+        ? _undoStack.last
+        : state.project;
+    final grid = base.grid;
+    if (grid == null) return;
+    final next = grid.copyWith(
+      borderColor: color,
+      borderWidth: width?.clamp(0, GridSpec.maxBorderWidth),
+      // The outer frame tracks the gap, which is what "border width" reads
+      // as; a separate control for it would be a setting nobody asks for.
+      outerMargin: width?.clamp(0, GridSpec.maxOuterMargin),
+      cornerRadius: radius?.clamp(0, GridSpec.maxCornerRadius),
     );
+    if (next == state.project.grid) return;
+    _commit(applyGridSpec(base, next, photoPixels: photoPixels), coalesce: key);
   }
 
   /// The document as it was when the current divider drag started. Every update
   /// maps from THIS, not from the previous frame, so a long drag cannot
-  /// accumulate float drift or slowly distort a pan the user made inside a cell.
+  /// accumulate float drift, and a pan the user made inside a cell comes back
+  /// when the divider does.
   Project? _dividerDragStart;
 
   void beginDividerDrag() => _dividerDragStart = state.project;
@@ -989,7 +1010,10 @@ class EditorController extends Notifier<EditorState> {
     if (grid == null) return;
     final next = moveDivider(grid, divider, deltaPx);
     if (next == state.project.grid) return;
-    _commit(applyGridSpec(base, next), coalesce: 'grid:${divider.key}');
+    _commit(
+      applyGridSpec(base, next, photoPixels: photoPixels),
+      coalesce: 'grid:${divider.key}',
+    );
   }
 
   void endDividerDrag() {
@@ -1003,7 +1027,8 @@ class EditorController extends Notifier<EditorState> {
   /// caller ends the edit AFTER this.
   ///
   /// The moved layer is re-centred on its new cell (a drop reads as "put this
-  /// photo here"), while the displaced content keeps its relative placement.
+  /// photo here"), while the displaced content keeps its relative placement. Both
+  /// keep their zoom (see [refitToCell]).
   void moveLayerToCell(String layerId, String targetCell) {
     final project = state.project;
     final grid = project.grid;
@@ -1018,6 +1043,8 @@ class EditorController extends Notifier<EditorState> {
     final source = cells[from];
     final target = cells[targetCell];
     if (source == null || target == null) return;
+    LayerTransform refitted(Layer l, Rect from, Rect to) =>
+        refitToCell(l.transform, from, to, unit: photoUnit(l, photoPixels));
 
     _mutateLayers(
       (layers) => [
@@ -1026,15 +1053,12 @@ class EditorController extends Notifier<EditorState> {
             assignCell(
               l,
               targetCell,
-              l.transform.copyWith(
-                position: target.center,
-                scale: l.transform.scale * _coverFactor(source, target),
-              ),
+              refitted(l, source, target).copyWith(position: target.center),
             )
           else if (l.cellId == targetCell)
-            assignCell(l, from, refitToCell(l.transform, target, source))
+            assignCell(l, from, refitted(l, target, source))
           else if (l.cellId == from)
-            assignCell(l, targetCell, refitToCell(l.transform, source, target))
+            assignCell(l, targetCell, refitted(l, source, target))
           else
             l,
       ],
@@ -1042,14 +1066,14 @@ class EditorController extends Notifier<EditorState> {
     );
   }
 
-  static double _coverFactor(Rect from, Rect to) =>
-      math.max(to.width / from.width, to.height / from.height);
-
   /// Rotates the photos one cell forward, so a collage can be rearranged
   /// without dragging anything.
   void shuffleGridPhotos() {
     if (state.project.grid == null) return;
-    _commit(shuffleGridCells(state.project), clearSelection: true);
+    _commit(
+      shuffleGridCells(state.project, photoPixels: photoPixels),
+      clearSelection: true,
+    );
   }
 
   /// Renames the project. Blank input is rejected - the old name is kept -
@@ -1111,6 +1135,7 @@ class MergedLayerSpec {
     required this.ids,
     required this.assetPath,
     required this.name,
+    required this.area,
   });
 
   /// The layers being replaced, in z-order (bottom → top).
@@ -1120,6 +1145,10 @@ class MergedLayerSpec {
   final String assetPath;
 
   final String name;
+
+  /// The part of the canvas that PNG shows, pixel for pixel - see
+  /// `LayerFlattener.mergeArea`.
+  final Rect area;
 }
 
 /// Editor state for the active document. Override in tests / the editor route

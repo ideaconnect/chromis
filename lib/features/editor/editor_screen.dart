@@ -1005,12 +1005,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Source pixel size per photo assetPath, read from the encoded header, so
   /// the placement sliders can measure a photo layer the way the canvas does.
   ///
-  /// This is a second cache of the same numbers `EditorCanvas` keeps, and that
-  /// is fine where a second copy of the FORMULA would not be: a file's
-  /// dimensions cannot disagree between two readers, whereas "how big is this
-  /// layer" written twice can - which is why that half lives in
-  /// [layerLogicalSize] and not here. Until it lands a photo measures as the
-  /// full fit box, exactly as it does for hit-testing.
+  /// This is a second cache of the same numbers `EditorCanvas` puts into
+  /// [EditorController.photoPixels], and that is fine where a second copy of the
+  /// FORMULA would not be: a file's dimensions cannot disagree between two
+  /// readers, whereas "how big is this layer" written twice can - which is why
+  /// that half lives in [layerLogicalSize] and not here. Until it lands a photo
+  /// measures as the full fit box, exactly as it does for hit-testing.
   final Map<String, Size> _photoPixels = {};
   final Set<String> _photoPixelsLoading = {};
 
@@ -4206,11 +4206,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     try {
       final specs = <MergedLayerSpec>[];
       for (final group in groups) {
-        final bytes = await LayerFlattener.renderPng(
-          group,
-          canvasWidth: project.canvasWidth,
-          canvasHeight: project.canvasHeight,
-        );
+        final area = LayerFlattener.mergeArea(project, group);
+        final bytes = await LayerFlattener.renderPng(group, area: area);
         specs.add(
           MergedLayerSpec(
             ids: [for (final l in group) l.id],
@@ -4220,11 +4217,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               mergedLabel: _l10n.mergedLayerName,
               mergedSuffix: _l10n.mergedLayerSuffix,
             ),
+            area: area,
           ),
         );
       }
       if (!_stillOpen(loadId)) return;
-      if (!groups.every(_sameLayers)) {
+      final now = ref.read(editorControllerProvider).project;
+      final asDrawn = groups.indexed.every(
+        (entry) =>
+            _sameLayers(entry.$2) &&
+            // Another layout can change a cell and leave its photos alone.
+            LayerFlattener.mergeArea(now, entry.$2) == specs[entry.$1].area,
+      );
+      if (!asDrawn) {
         _toast(_l10n.mergeFailed, ok: false);
         return;
       }

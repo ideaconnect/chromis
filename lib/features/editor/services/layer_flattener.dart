@@ -2,10 +2,11 @@ import 'dart:typed_data';
 import 'dart:ui';
 
 import '../../../core/models/frame.dart';
+import '../../../core/models/grid.dart';
 import '../../../core/models/layer.dart';
 import '../../../core/models/project.dart';
-import '../../../core/rendering/canvas_geometry.dart';
 import '../../export/project_renderer.dart';
+import '../../grid/grid_refit.dart';
 
 /// Merging layers = rendering them exactly as they are composited today and
 /// keeping the pixels instead of the recipe.
@@ -49,34 +50,57 @@ abstract final class LayerFlattener {
     return null;
   }
 
-  /// Renders [layers] (in the given z-order) at the project's canvas size and
-  /// returns the PNG bytes. The grid is deliberately NOT applied: cell clipping
-  /// is re-applied by the merged layer keeping its `cellId`, and baking the
-  /// border in would double it on the next render.
-  static Future<Uint8List> renderPng(
-    List<Layer> layers, {
-    required int canvasWidth,
-    required int canvasHeight,
-  }) {
-    return ProjectRenderer.renderPngSized(
-      Frame(id: 'merge', layers: layers),
-      canvasWidth: canvasWidth,
-      canvasHeight: canvasHeight,
+  /// The part of the canvas a merge of [layers] keeps: the cell they lie in, out
+  /// to whole pixels, since nothing outside it shows. The whole canvas for free
+  /// layers and for a cell without an area.
+  ///
+  /// A picture of the whole canvas would do for as long as the cell stays, but it
+  /// is empty outside the photos, and the next layout would show that (#133).
+  static Rect mergeArea(Project project, List<Layer> layers) {
+    final canvas = Rect.fromLTWH(
+      0,
+      0,
+      project.canvasWidth.toDouble(),
+      project.canvasHeight.toDouble(),
     );
+    final grid = project.grid;
+    final cell = grid == null
+        ? null
+        : layoutGrid(grid, canvas.size).cells[layers.first.cellId];
+    if (cell == null || cell.isEmpty) return canvas;
+    return Rect.fromLTRB(
+      cell.left.floorToDouble(),
+      cell.top.floorToDouble(),
+      cell.right.ceilToDouble(),
+      cell.bottom.ceilToDouble(),
+    ).intersect(canvas);
   }
 
-  /// The layer scale that maps a canvas-sized image back onto the canvas 1:1.
+  /// Renders [area] of the canvas (see [mergeArea]) with nothing but [layers] on
+  /// it, in the given z-order, and returns the PNG bytes. The area begins and
+  /// ends at whole pixels, so every pixel comes out as on the whole canvas.
   ///
-  /// An image layer is drawn contain-fitted into a [kLayerFitBoxSide] square,
-  /// so a freshly flattened canvas-shaped PNG needs exactly the scale that
-  /// makes that box cover the canvas again - otherwise the merge would resize
-  /// the composition it just captured.
-  static double canvasCoverScale(int canvasWidth, int canvasHeight) =>
-      photoFitScale(
-        Size(canvasWidth.toDouble(), canvasHeight.toDouble()),
-        canvasWidth,
-        canvasHeight,
-      );
+  /// The grid is deliberately NOT applied: cell clipping is re-applied by the
+  /// merged layer keeping its `cellId`, and baking the border in would double it
+  /// on the next render.
+  static Future<Uint8List> renderPng(List<Layer> layers, {required Rect area}) {
+    return ProjectRenderer.renderPngSized(
+      Frame(
+        id: 'merge',
+        layers: [
+          for (final layer in layers)
+            withTransform(
+              layer,
+              layer.transform.copyWith(
+                position: layer.transform.position - area.topLeft,
+              ),
+            ),
+        ],
+      ),
+      canvasWidth: area.width.round(),
+      canvasHeight: area.height.round(),
+    );
+  }
 
   /// A name for the merged result: the bottom layer's, marked as merged.
   ///

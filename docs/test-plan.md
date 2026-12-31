@@ -230,7 +230,8 @@ Via `ProviderContainer` + `loadProject(Project.empty(...))`, fake asset paths:
   filled (#111), or while layers are merged (#115).
   Work is dropped in its own project too once the layer it read has changed: by
   an undo, by its photo being deleted, and for Flatten by a photo that is hidden
-  or moved in the stack. The project stays as the user left it, Redo included,
+  or moved in the stack, or by another layout that changes the cell and not the
+  photos (#133). The project stays as the user left it, Redo included,
   and only a cut-out and a merge say so. Undo and Redo are off while a photo is
   resized, an object is looked for or filled, layers are merged or a background
   is removed. Behind a stroke that is still being written they wait: Undo takes
@@ -496,6 +497,31 @@ The canvas is 1080 wide and shown at 400, so a point left in screen pixels lands
 in the wrong cell; `cell_viewport_test.dart` shows 400 at 400 and cannot see
 that. The photos are real files, and each test first waits for the selection
 frame to take their shape: until then every photo counts as square.
+
+### 1.15 A photo and its cell - `test/grid/cell_fit_test.dart`, `test/grid/merge_in_cell_test.dart`
+A collage photo keeps its zoom and its part of the picture through every change
+of the cells, and always covers its cell (#133). Each change is made through the
+real controller, for every layout with photos of 3:4, 4:3, 1:1 and 16:9, and then
+taken back: another layout (all 256 pairs, also with cropped photos and with
+photos turned by 10 and 90 degrees), another photo count, a divider, Shuffle all
+the way round, a photo dragged to the last cell, Canvas size, a crop, and the
+border width. "Covers" means that the cell's four corners lie in the photo, and
+"back" is the old scale and place.
+
+A photo that was panned comes back too if the other cell had room for its place;
+the test beside it has the numbers for one that had not. A border slider dragged
+to its end and back is one undo step that moves nothing. Cells without an area
+(wide borders on a small canvas) take no photo's scale to 0, and are covered as
+soon as they have one again. A new border color changes no layer.
+
+On the real `EditorCanvas`: the shape comes from the photo's file, a file that
+could not be read is tried again when the project is opened again, and a photo
+turned by two fingers is zoomed in just as far as its corners need.
+
+Layers merged inside a cell become a picture of that cell, out to whole pixels.
+The export is the same before and after the merge, within 2 per channel, and
+after another layout no border color shows inside a cell. A cell that begins
+inside a pixel is one of the two cases.
 
 ### 1.8 Extend existing
 - **`mask_mapper_test.dart`** (extend): rotation≠0 (un-rotate), layerScale≠1,

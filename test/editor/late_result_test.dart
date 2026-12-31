@@ -810,6 +810,34 @@ void main() {
       change: (e) => e.controller.reorderLayer(0, 1),
       says: [en.mergeFailed],
     );
+
+    // The middle one of three columns becomes the middle one of three rows. Two
+    // square photos that just cover it stay as they are, but the picture is
+    // high and narrow, and the cell is not any more (#133).
+    changed(
+      'Flatten, by another layout that leaves its photos alone',
+      at: _Step.storeBytes,
+      from: (_) => project('alpha', [
+        for (final (id, asset) in [('l_1', alphaPhoto), ('l_2', newPhoto)])
+          ImageLayer(
+            id: id,
+            name: 'Photo',
+            assetPath: asset,
+            cellId: 'c1',
+            transform: const LayerTransform(
+              position: Offset(540, 540),
+              scale: 1056 / 440,
+            ),
+          ),
+      ], grid: GridSpec(root: gridTemplatesFor(3)[0].root)),
+      ask: flatten,
+      change: (e) {
+        final photos = e.open.currentFrame.layers;
+        e.controller.setGridTemplate(gridTemplatesFor(3)[1].root);
+        expect(e.open.currentFrame.layers, photos);
+      },
+      says: [en.mergeFailed],
+    );
   });
 
   // An Undo under a cover would take the photo from under work of seconds, or

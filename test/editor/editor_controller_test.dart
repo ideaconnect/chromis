@@ -1028,11 +1028,14 @@ void main() {
       expect(read(container).project, same(before)); // no empty undo step
     });
 
-    test('border edits coalesce per property and leave photos in place', () {
+    test('border edits coalesce per property and carry the photos', () {
       final (:container, :controller) = open(collageSeed());
+      const pixels = Size(300, 400);
+      controller.photoPixels['/fake/a.png'] = pixels;
       final photo = controller.addPhotoToCell(
         assetPath: '/fake/a.png',
         cellId: 'c0',
+        pixels: pixels,
       )!;
 
       for (final w in [20.0, 30.0, 40.0]) {
@@ -1041,10 +1044,21 @@ void main() {
       expect(gridOf(container).borderWidth, 40);
       // The outer frame tracks the gap.
       expect(gridOf(container).outerMargin, 40);
-      // A slider drag is one undo step, and the photo has not moved.
-      expect(byId(container, photo.id).transform, photo.transform);
+      // The photo has gone with its cell, and just covers it as before.
+      final cell = layoutGrid(
+        gridOf(container),
+        const Size(1080, 1080),
+      ).cells['c0']!;
+      final moved = byId(container, photo.id).transform;
+      expect(moved.position, cell.center);
+      expect(
+        moved.scale,
+        closeTo(photoCoverScale(pixels, cell.width, cell.height), 1e-9),
+      );
+      // A slider drag is one undo step, the photo's move included.
       controller.undo();
       expect(gridOf(container).borderWidth, GridSpec.defaultBorderWidth);
+      expect(byId(container, photo.id).transform, photo.transform);
 
       // A different property starts its own step rather than folding in.
       controller.setGridBorder(width: 30);
