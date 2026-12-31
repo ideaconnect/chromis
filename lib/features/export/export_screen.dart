@@ -21,6 +21,10 @@ import '../ads/ads_service.dart';
 import '../editor/state/editor_controller.dart';
 import 'project_renderer.dart';
 
+/// A finished export: the bytes, and the file extension and MIME type that
+/// belong to them.
+typedef _Rendered = ({Uint8List bytes, String ext, String mime});
+
 /// Export & share the current project (PNG/JPG/WebP) at a chosen resolution.
 /// Free users watch a short rewarded ad before exporting; Pro users export
 /// instantly (see [_adGate]).
@@ -65,14 +69,18 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     _Fmt.webp => (ext: 'webp', mime: 'image/webp', alpha: true),
   };
 
-  Future<Uint8List> _render() {
+  /// Renders the project in the format and at the size chosen now. The chips
+  /// stay live while this runs, so everything is read before the first await,
+  /// and the name and the type travel with the bytes they describe (#132).
+  Future<_Rendered> _render() async {
+    final f = _fmtInfo;
     final project = ref.read(editorControllerProvider).project;
     final w = project.canvasWidth;
     final h = project.canvasHeight;
     final outW = (w * _scale).round().clamp(16, w);
     final frame = project.currentFrame;
     final grid = project.grid;
-    return switch (_fmt) {
+    final bytes = await switch (_fmt) {
       _Fmt.png => ProjectRenderer.renderPngSized(
         frame,
         canvasWidth: w,
@@ -95,6 +103,7 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
         grid: grid,
       ),
     };
+    return (bytes: bytes, ext: f.ext, mime: f.mime);
   }
 
   Future<void> _save() async {
@@ -104,11 +113,9 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     // burned another rewarded ad. The ad still runs before the file is
     // written, which is the part the gate is actually protecting.
     setState(() => _busy = true);
-    final Uint8List bytes;
-    final ({String ext, String mime, bool alpha}) f;
+    final _Rendered out;
     try {
-      bytes = await _render();
-      f = _fmtInfo;
+      out = await _render();
     } catch (_) {
       if (mounted) {
         setState(() => _busy = false);
@@ -121,10 +128,11 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
     if (!mounted) return;
     setState(() => _busy = true);
     try {
-      final name = 'Chromis_${DateTime.now().millisecondsSinceEpoch}.${f.ext}';
+      final name =
+          'Chromis_${DateTime.now().millisecondsSinceEpoch}.${out.ext}';
       final result = await ref
           .read(platformServicesProvider)
-          .saveToGallery(name, f.mime, bytes);
+          .saveToGallery(name, out.mime, out.bytes);
       if (!mounted) return;
       _snack(switch (result) {
         GallerySaveSuccess(:final location) => _l10n.savedTo(location),
@@ -141,11 +149,9 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
   Future<void> _share() async {
     // Same ordering as _save: a failed render must not cost an ad.
     setState(() => _busy = true);
-    final Uint8List bytes;
-    final ({String ext, String mime, bool alpha}) f;
+    final _Rendered out;
     try {
-      bytes = await _render();
-      f = _fmtInfo;
+      out = await _render();
     } catch (_) {
       if (mounted) {
         setState(() => _busy = false);
@@ -161,13 +167,13 @@ class _ExportScreenState extends ConsumerState<ExportScreen> {
       final dir = await getTemporaryDirectory();
       final file = File(
         '${dir.path}/Chromis_${DateTime.now().millisecondsSinceEpoch}'
-        '.${f.ext}',
+        '.${out.ext}',
       );
-      await file.writeAsBytes(bytes);
+      await file.writeAsBytes(out.bytes);
       if (!mounted) return;
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(file.path, mimeType: f.mime)],
+          files: [XFile(file.path, mimeType: out.mime)],
           subject: 'Chromis',
         ),
       );
