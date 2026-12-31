@@ -1021,7 +1021,9 @@ class EditorController extends Notifier<EditorState> {
   }
 
   /// Moves layer [layerId] into cell [targetCell], swapping places with
-  /// whatever already lives there. One undoable step.
+  /// whatever already lives there. One undoable step, together with the pan of
+  /// the drag that ends in it: both carry the key of [updateTransform], so the
+  /// caller ends the edit AFTER this.
   ///
   /// The moved layer is re-centred on its new cell (a drop reads as "put this
   /// photo here"), while the displaced content keeps its relative placement.
@@ -1059,6 +1061,7 @@ class EditorController extends Notifier<EditorState> {
           else
             l,
       ],
+      coalesce: 'transform:$layerId',
     );
   }
 

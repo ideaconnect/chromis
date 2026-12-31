@@ -13,6 +13,7 @@ import '../../../core/models/frame.dart';
 import '../../../core/models/grid.dart';
 import '../../../core/models/layer.dart';
 import '../../../core/models/layer_transform.dart';
+import '../../../core/rendering/canvas_geometry.dart' show scaleRect;
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/checkerboard.dart';
@@ -197,6 +198,42 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
     setState(() => _scaleLimit = limit);
   }
 
+  /// The cell that takes the dragged photo if the finger lifts now, or null.
+  /// Outlined while it is set: at the clamp the photo stands still, so nothing
+  /// else says that letting go will swap. Gesture-scoped, like the rest of the
+  /// feedback above.
+  String? _dropCell;
+
+  /// Rebuilds by itself, because nothing else would: once the clamp holds the
+  /// photo, a further move of the finger changes nothing in the document.
+  void _setDropCell(String? cell) {
+    if (cell == _dropCell) return;
+    setState(() => _dropCell = cell);
+  }
+
+  /// The cell [layer] moves into if [finger] (logical units) lifts where it is.
+  ///
+  /// The cell under the FINGER, never the one under the photo's centre.
+  /// [_clampToCell] keeps a photo covering its cell, so its centre gets out only
+  /// when the photo is about twice as wide or as high as the cell: in most
+  /// collages a drag onto another photo did nothing (#131). The centre the drag
+  /// asks for, before the clamp, is no better. It is drawn nowhere, so nobody
+  /// can aim it, and it leaves the cell while the finger is still inside, which
+  /// swaps a wide photo away from someone who is only panning it.
+  ///
+  /// Null when the drag did not begin in the layer's own cell. A drag on an
+  /// empty cell moves the selected layer, and a stroke in there must not pull
+  /// that layer in.
+  String? _dropCellFor(Layer layer, Offset finger, EditorState editor) {
+    final layout = _layoutOf(editor);
+    final start = _startFocal;
+    final home = layer.cellId;
+    if (layout == null || start == null || home == null) return null;
+    if (layout.cellAt(start) != home) return null;
+    final cell = layout.cellAt(finger);
+    return cell == home ? null : cell;
+  }
+
   void _setSnapFeedback(SnapResult? result) {
     final guides = result?.guides ?? const <SnapGuide>[];
     final matches = result?.matchIds ?? const <String>{};
@@ -312,12 +349,18 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
         final selected = editor.selectedLayer;
         return Listener(
           onPointerDown: (e) => _pointerDownLogical = e.localPosition / scale,
+          // A touch the system takes away (a route opening or closing, its own
+          // gestures) ends the drag with no finger left, exactly as a lift
+          // does - and it is not one. This runs before the recognizer's end.
+          onPointerCancel: (_) {
+            if (mounted) _setDropCell(null);
+          },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapUp: (d) => _onTap(d.localPosition / scale, editor, scale),
             onScaleStart: (d) => _onScaleStart(d, editor, scale),
             onScaleUpdate: (d) => _onScaleUpdate(d, scale),
-            onScaleEnd: (_) => _onScaleEnd(),
+            onScaleEnd: _onScaleEnd,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -370,6 +413,8 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
                     ),
                   ),
                 ..._matchOutlines(editor.layers, scale),
+                if (_layoutOf(editor)?.rectOf(_dropCell) case final cell?)
+                  _dropTarget(cell, scale, editor.project.grid!.cornerRadius),
                 if (_scaleLimit case final limit?) _scaleLimitBadge(limit),
                 if (selected != null && editor.tool != EditorTool.frames) ...[
                   _selectionOverlay(selected, scale),
@@ -603,6 +648,24 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
             decoration: BoxDecoration(
               border: Border.all(color: context.colors.magenta),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Outlines the collage cell that takes the dragged photo if the finger lifts
+  /// now, in the shape the cell is clipped to. Magenta for the reason the guides
+  /// are: it is the canvas telling something, not a selection.
+  Widget _dropTarget(Rect cell, double scale, double cornerRadius) {
+    return Positioned.fromRect(
+      key: const ValueKey('grid-drop-target'),
+      rect: scaleRect(cell, scale),
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(cornerRadius * scale),
+            border: Border.all(color: context.colors.magenta, width: 3),
           ),
         ),
       ),
@@ -884,6 +947,13 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
     final delta = focalLogical - startFocal;
     final editor = ref.read(editorControllerProvider);
     final layer = editor.layers.where((l) => l.id == id).firstOrNull;
+    // One finger only: in a pinch the point between the two wanders over the
+    // border while neither of them is taking the photo anywhere.
+    _setDropCell(
+      layer == null || d.pointerCount > 1
+          ? null
+          : _dropCellFor(layer, focalLogical, editor),
+    );
     final canvasSize = Size(
       editor.project.canvasWidth.toDouble(),
       editor.project.canvasHeight.toDouble(),
@@ -1002,7 +1072,7 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
     );
   }
 
-  void _onScaleEnd() {
+  void _onScaleEnd(ScaleEndDetails d) {
     final stroke = _strokePoints;
     if (stroke != null) {
       _strokePoints = null;
@@ -1021,23 +1091,19 @@ class _EditorCanvasState extends ConsumerState<EditorCanvas> {
       return;
     }
     final id = _gestureLayerId;
+    final dropCell = _dropCell;
     _setGestureLayer(null);
     _setSnapFeedback(null);
     _setScaleLimit(null);
-    _controller.endEdit();
-    if (id != null) _dropIntoCell(id);
-  }
-
-  /// A layer dropped with its centre over a DIFFERENT cell moves there,
-  /// swapping with whatever was in it - the direct way to rearrange a collage.
-  void _dropIntoCell(String layerId) {
-    final editor = ref.read(editorControllerProvider);
-    final layer = editor.layers.where((l) => l.id == layerId).firstOrNull;
-    if (layer == null || layer.cellId == null) return;
-    final target = _layoutOf(editor)?.cellAt(layer.transform.position);
-    if (target != null && target != layer.cellId) {
-      _controller.moveLayerToCell(layerId, target);
+    _setDropCell(null);
+    // A layer let go over ANOTHER cell moves there, swapping with whatever was
+    // in it - the direct way to rearrange a collage. Only when no finger is
+    // left: a second one landing ends this gesture too, and is not letting go.
+    if (id != null && dropCell != null && d.pointerCount == 0) {
+      _controller.moveLayerToCell(id, dropCell);
     }
+    // After the drop, so that the pan before it and the swap are one undo step.
+    _controller.endEdit();
   }
 
   // ------------------------------------------------------------ hit-testing

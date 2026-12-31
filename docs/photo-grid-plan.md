@@ -265,8 +265,12 @@ share one definition.
   own cell leaving a hole, which reads as a bug.
 - "Add layer" from the dock assigns to the selected cell (or the first empty one);
   text and bubbles default to free layers.
-- Dragging a layer and releasing with its centre over a different cell reassigns it,
-  swapping content if that cell is occupied.
+- Dragging a layer with one finger and lifting it over a different cell reassigns the
+  layer, swapping content if that cell is occupied. The cell under the finger decides,
+  not the layer's centre: the clamp above holds a photo in place, so its centre leaves
+  the cell only when the photo is about twice the cell's size (#131). The drag has to
+  begin in the layer's own cell. The cell that would take the layer is outlined
+  meanwhile, and the pan and the swap are one undo step.
 
 ### 5.4 Count and template changes
 

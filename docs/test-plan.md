@@ -469,6 +469,27 @@ an unclamped slider would be a second path to the hole in the collage that clamp
 exists to prevent. A caption in a cell still gets them - captions are never
 clamped there.
 
+### 1.14 Swap by drag - `test/grid/drag_swap_test.dart`
+One finger drags a collage photo onto another cell, on the real `EditorCanvas`
+(#131). The cell under the **finger** takes it, whatever the layout and the
+photo's shape: the default layouts of 2 to 5 photos with portrait, square and
+landscape photos, a short drag across a border, a drag whose photo centre would
+be over a third cell, and an empty cell. Every photo still covers its cell.
+
+Nothing is swapped when the finger stays in the cell (a wide photo can be panned
+all the way to its edge), comes back before it lifts, lifts on the border or
+outside the canvas, or began in an empty cell; nor by a pinch, by a second
+finger that lands during the drag, or when the system takes the touch away.
+
+One Undo takes the drag back, with and without a pan before the swap, and the
+next edit of the photo is a step of its own. The cell that would take the photo
+is outlined, in the shape it is clipped to, only while the finger is over it.
+
+The canvas is 1080 wide and shown at 400, so a point left in screen pixels lands
+in the wrong cell; `cell_viewport_test.dart` shows 400 at 400 and cannot see
+that. The photos are real files, and each test first waits for the selection
+frame to take their shape: until then every photo counts as square.
+
 ### 1.8 Extend existing
 - **`mask_mapper_test.dart`** (extend): rotation≠0 (un-rotate), layerScale≠1,
   non-square imageSize, top/bottom crops (dy), `boxSize` override, and
