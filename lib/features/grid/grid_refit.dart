@@ -103,7 +103,7 @@ Project applyGridSpec(Project project, GridSpec next) {
 /// kind of layer it is, hidden or not, in every frame. A `cellId` the grid does
 /// not have counts as free, as it does for both painters. So does a cell without
 /// an area, before or after: borders wider than a small canvas has room for
-/// leave some, and a refit into one would give the layer the scale 0, which no
+/// leave some, and a refit into one can give the layer the scale 0, which no
 /// later canvas could undo.
 Project applyCanvasSize(
   Project project,
