@@ -15,7 +15,8 @@ import '../editor/layer_bounds.dart';
 /// [applyGridSpec], so cell content follows its cell by one definition instead
 /// of four. The cells are shares of the canvas, so a new canvas reshapes them
 /// too: Canvas size and the crops go through [applyCanvasSize], Resize image
-/// through `resizeProjectGeometry`, which also scales the borders.
+/// through `resizeProjectGeometry`, which also scales the borders. A new crop
+/// changes the photo's shape and not the cell, and goes through [cropInCell].
 ///
 /// A photo keeps its zoom, measured against the scale that just covers its
 /// cell, and the point of it that lies in the middle of the cell. So a change
@@ -102,6 +103,50 @@ LayerTransform coverCell(LayerTransform t, Size unit, Rect cell) {
     position: x == u && y == v
         ? t.position
         : cell.center + Offset(x * c - y * s, x * s + y * c),
+  );
+}
+
+/// [layer] with [crop] as its crop, and in a cell fitted again: it keeps its
+/// zoom over "just covers the cell", and its offset from the middle of the cell
+/// changes by the same factor.
+///
+/// The factor is there for the way back. [coverCell] alone would raise the zoom
+/// where the new shape leaves the cell bare, and nothing would lower it when the
+/// crop is taken back. With the factor that is the same place again, unless the
+/// new shape had no room for the place a person panned the photo to.
+///
+/// Only the crop changes for a photo in no cell or in a cell without an area,
+/// and for one whose size is not in [photoPixels].
+ImageLayer cropInCell(
+  Project project,
+  ImageLayer layer,
+  Rect crop, {
+  required Map<String, Size> photoPixels,
+}) {
+  if (crop == layer.cropRect) return layer;
+  final next = layer.copyWith(cropRect: crop);
+  final grid = project.grid;
+  final before = photoUnit(layer, photoPixels);
+  final after = photoUnit(next, photoPixels);
+  if (grid == null || before == null || after == null) return next;
+  final cell = layoutGrid(
+    grid,
+    Size(project.canvasWidth.toDouble(), project.canvasHeight.toDouble()),
+  ).cells[layer.cellId];
+  if (cell == null || cell.isEmpty) return next;
+
+  final t = layer.transform;
+  final box = _turned(cell, t.rotation);
+  final factor = _cover(after, box) / _cover(before, box);
+  return next.copyWith(
+    transform: coverCell(
+      t.copyWith(
+        position: cell.center + (t.position - cell.center) * factor,
+        scale: t.scale * factor,
+      ),
+      after,
+      cell,
+    ),
   );
 }
 

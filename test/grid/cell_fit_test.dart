@@ -19,7 +19,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 /// A photo in a collage keeps its zoom and its part of the picture through every
-/// change of the cells, and always covers its cell (#133).
+/// change of the cells, and always covers its cell (#133). A new crop changes
+/// the photo's shape and not the cell: the photo keeps its zoom and covers then
+/// too (#136).
 ///
 /// Each step used to zoom in, because it did not know the photo's shape: two
 /// taps, there and back, left a photo at 4 times its zoom. So these tests are
@@ -38,6 +40,10 @@ const _pixels = {
 };
 const _portrait = '/3x4.png';
 const _landscape = '/4x3.png';
+
+const _full = Rect.fromLTRB(0, 0, 1, 1);
+const _leftHalf = Rect.fromLTRB(0, 0, 0.5, 1);
+const _rightHalf = Rect.fromLTRB(0.5, 0, 1, 1);
 
 GridNode _layout(int count, String label) =>
     gridTemplatesFor(count).singleWhere((t) => t.label == label).root;
@@ -113,21 +119,7 @@ void main() {
     for (final degrees in [10, 90]) {
       test('knows a photo turned by $degrees degrees', () {
         final wrong = <String>[];
-        for (final way in _ways(
-          place: (photo, cell) {
-            final turned = photo.copyWith(
-              transform: LayerTransform(
-                position: cell.center,
-                rotation: degrees * math.pi / 180,
-              ),
-            );
-            return turned.copyWith(
-              transform: turned.transform.copyWith(
-                scale: _justCovers(turned, cell),
-              ),
-            );
-          },
-        )) {
+        for (final way in _ways(place: _turnedBy(degrees))) {
           expect(_bare(way.start), isEmpty);
           final c = open(way.start)..setGridTemplate(way.to);
           wrong.addAll(_bare(current()).map((e) => '${way.name}: $e'));
@@ -165,15 +157,7 @@ void main() {
     }
 
     test('covers with a photo that left a strip bare', () {
-      final start = _collage(
-        _sideBySide,
-        _portrait,
-        place: (photo, _) => photo.copyWith(
-          transform: photo.transform.copyWith(
-            scale: photo.transform.scale * 0.9,
-          ),
-        ),
-      );
+      final start = _collage(_sideBySide, _portrait, place: _atNineTenths);
       expect(_bare(start), hasLength(2));
       final c = open(start)..setGridBorder(color: const Color(0xFF112233));
       expect(current().grid!.borderColor, const Color(0xFF112233));
@@ -358,6 +342,169 @@ void main() {
     });
   });
 
+  group('a new crop', () {
+    void cropAll(Project start, Rect crop) {
+      for (final layer in start.currentFrame.layers) {
+        controller().setImageCrop(layer.id, crop);
+      }
+    }
+
+    for (final degrees in [0, 10, 90]) {
+      test('covers, and taken back is where it was, at $degrees degrees', () {
+        final wrong = <String>[];
+        var ways = 0;
+        for (final (name, start) in _collages(place: _turnedBy(degrees))) {
+          for (final crop in const [
+            _leftHalf,
+            _rightHalf,
+            Rect.fromLTRB(0, 0, 1, 0.5), // the top half
+            Rect.fromLTRB(0, 0.1, 1, 1), // a tenth off the top
+            Rect.fromLTRB(0, 0, 0.9, 1), // a tenth off the right
+          ]) {
+            ways++;
+            open(start);
+            cropAll(start, crop);
+            wrong.addAll(_bare(current()).map((e) => '$name, $crop: $e'));
+            for (final (photo, cell) in _photosIn(current())) {
+              if (!_near(photo.transform.scale, _justCovers(photo, cell))) {
+                wrong.add('$name, $crop: ${photo.cellId} is zoomed in');
+              }
+              if ((photo.transform.position - cell.center).distance > 1e-6) {
+                wrong.add('$name, $crop: ${photo.cellId} is off the middle');
+              }
+            }
+            cropAll(start, _full);
+            wrong.addAll(
+              _notBack(current(), start).map((e) => '$name, $crop$e'),
+            );
+          }
+        }
+        expect(ways, 360);
+        expect(wrong, isEmpty);
+      });
+    }
+
+    // Only the right photo is cropped, to its left half. Its offset from the
+    // middle of the cell shrinks with its zoom, and then it has to cover.
+    for (final (name, at, there, back) in const [
+      (
+        'keeps a panned and zoomed photo in place',
+        Offset(1010, 440),
+        Offset(960, 465),
+        Offset(1010, 440),
+      ),
+      (
+        'moves a photo whose place has no room, and it stays moved',
+        Offset(1410, 440),
+        Offset(1080, 465),
+        Offset(1170, 440),
+      ),
+    ]) {
+      test(name, () {
+        final c = open(_twoColumnsWith(at));
+        final id = _right(current()).id;
+        c.setImageCrop(id, _leftHalf);
+        _expectPlaced(_right(current()), there, 81 / 22);
+        expect(_bare(current()), isEmpty);
+        c.setImageCrop(id, _full);
+        _expectPlaced(_right(current()), back, 54 / 11);
+        expect(_bare(current()), isEmpty);
+      });
+    }
+
+    /// Crops the first photo of [start] and expects nothing but its crop to
+    /// change. [read] is what else the canvas has read.
+    void expectOnlyCropped(Project start, [Map<String, Size> read = const {}]) {
+      final before = start.currentFrame.layers.first as ImageLayer;
+      open(start)
+        ..photoPixels.addAll(read)
+        ..setImageCrop(before.id, _leftHalf);
+      final after = current().currentFrame.layers.first as ImageLayer;
+      expect(after.cropRect, _leftHalf);
+      expect(after.transform, before.transform);
+    }
+
+    test('only crops a photo in no cell', () {
+      expectOnlyCropped(
+        _collage(
+          _sideBySide,
+          _portrait,
+          place: (photo, _) => photo.copyWith(clearCell: true),
+        ),
+      );
+    });
+
+    test('only crops a photo whose size is not known', () {
+      final start = _collage(_sideBySide, '/unknown.png');
+      expectOnlyCropped(start);
+      // What a file that could not be read has.
+      expectOnlyCropped(start, {'/unknown.png': Size.zero});
+    });
+
+    test('only crops in a cell without an area', () {
+      final start = _collage(
+        _layout(4, '2 x 2'),
+        _portrait,
+        side: 120,
+        border: 80,
+      );
+      expect(_cellsOf(start).values.every((cell) => cell.isEmpty), isTrue);
+      expectOnlyCropped(start);
+    });
+
+    test('is one undo step each time', () {
+      final start = _collage(_sideBySide, _portrait);
+      final id = start.currentFrame.layers.first.id;
+      final c = open(start)..setImageCrop(id, _leftHalf);
+      final cropped = current();
+      c
+        ..setImageCrop(id, _full)
+        ..undo();
+      expect(current(), cropped);
+      c.undo();
+      expect(current(), start);
+      expect(c.canUndo, isFalse);
+    });
+
+    test('that the photo has already changes nothing', () {
+      final start = _collage(_sideBySide, _portrait, place: _atNineTenths);
+      final c = open(start)
+        ..setImageCrop(start.currentFrame.layers.first.id, _full);
+      expect(current(), start);
+      expect(c.canUndo, isFalse);
+    });
+
+    test('covers with a photo that left a strip bare', () {
+      final start = _collage(_sideBySide, _portrait, place: _atNineTenths);
+      expect(_bare(start), hasLength(2));
+      open(start);
+      cropAll(start, _leftHalf);
+      expect(_bare(current()), isEmpty);
+    });
+
+    // Such a project has the new crop, and the old scale and place.
+    test('repairs a photo that an older version cropped', () {
+      final start = _collage(
+        _sideBySide,
+        _portrait,
+        place: (photo, _) => photo.copyWith(cropRect: _leftHalf),
+      );
+      expect(_bare(start), hasLength(2));
+
+      open(start);
+      cropAll(start, _full);
+      expect(
+        _notBack(current(), _collage(_sideBySide, _portrait)),
+        isEmpty,
+        reason: 'Reset crop gives the photo as it was placed',
+      );
+
+      open(start);
+      cropAll(start, _rightHalf);
+      expect(_bare(current()), isEmpty, reason: 'another crop covers');
+    });
+  });
+
   group('on the real canvas', () {
     late Directory tmp;
     late File file;
@@ -514,6 +661,24 @@ void main() {
 
 /// Where a test puts [photo] in its [cell], in place of the app.
 typedef _Place = ImageLayer Function(ImageLayer photo, Rect cell);
+
+/// A photo turned by [degrees] that just covers its cell from the middle.
+_Place _turnedBy(int degrees) => (photo, cell) {
+  final turned = photo.copyWith(
+    transform: LayerTransform(
+      position: cell.center,
+      rotation: degrees * math.pi / 180,
+    ),
+  );
+  return turned.copyWith(
+    transform: turned.transform.copyWith(scale: _justCovers(turned, cell)),
+  );
+};
+
+/// A photo zoomed out until it leaves a strip of its cell bare.
+ImageLayer _atNineTenths(ImageLayer photo, Rect cell) => photo.copyWith(
+  transform: photo.transform.copyWith(scale: photo.transform.scale * 0.9),
+);
 
 /// A new collage with a photo of [path] in every cell, as the app makes it.
 Project _collage(
