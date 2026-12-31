@@ -102,8 +102,17 @@ divider exchanges weight between exactly two siblings and every other cell keeps
 its rect by construction. `layoutGrid` is the single source of cell rects, read
 by both painters, the hit-tester and the template previews. The border renders
 as a background FILL with the cells drawn on top, so gaps and the outer margin
-ARE the border. Every reshape goes through `applyGridSpec`, which maps content
-from the rects before/after (never incrementally, so drags cannot drift).
+ARE the border. Every reshape of the partition goes through `applyGridSpec`,
+which maps content from the rects before/after (never incrementally, so drags
+cannot drift).
+
+The cells are shares of the canvas, so **a change of the canvas is a reshape
+too** (#130). Canvas size and both crops go through `applyCanvasSize`, beside
+`applyGridSpec`: what lies in a cell follows the cell, every other layer moves
+as in an ordinary project, and the borders keep their width. Resize image goes
+through `resizeProjectGeometry`, which also scales the borders. A cell's photo
+that is moved like a free layer no longer covers its cell, and the border colour
+shows in the gap.
 
 See `docs/photo-grid-plan.md`.
 

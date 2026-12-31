@@ -360,16 +360,13 @@ class EditorController extends Notifier<EditorState> {
     bubble: (l) => l.copyWith(transform: transform),
   );
 
-  Layer _withTransform(Layer l, LayerTransform t) => switch (l) {
-    ImageLayer() => l.copyWith(transform: t),
-    TextLayer() => l.copyWith(transform: t),
-    BubbleLayer() => l.copyWith(transform: t),
-  };
-
   /// Changes the canvas size. With [scaleContent] the whole composition is
   /// resampled - layer positions and scales multiply by the size ratio so it
   /// keeps its relative layout (the "resize to N px" path). Without it the
   /// canvas simply grows/shrinks around the layers in place.
+  ///
+  /// Either way that is for free layers: one in a Photo Grid cell follows its
+  /// cell instead (see [applyCanvasSize]).
   void setCanvasSize(int width, int height, {bool scaleContent = false}) {
     final project = state.project;
     final w = width.clamp(
@@ -382,29 +379,23 @@ class EditorController extends Notifier<EditorState> {
     );
     if (w == project.canvasWidth && h == project.canvasHeight) return;
     if (!scaleContent) {
-      _commit(project.copyWith(canvasWidth: w, canvasHeight: h));
+      _commit(applyCanvasSize(project, w, h, free: (t) => t));
       return;
     }
     final sx = w / project.canvasWidth;
     final sy = h / project.canvasHeight;
     final layerScale = (sx + sy) / 2;
-    final frames = project.frames
-        .map(
-          (f) => f.copyWith(
-            layers: f.layers.map((l) {
-              final t = l.transform;
-              return _withTransform(
-                l,
-                t.copyWith(
-                  position: Offset(t.position.dx * sx, t.position.dy * sy),
-                  scale: t.scale * layerScale,
-                ),
-              );
-            }).toList(),
-          ),
-        )
-        .toList();
-    _commit(project.copyWith(canvasWidth: w, canvasHeight: h, frames: frames));
+    _commit(
+      applyCanvasSize(
+        project,
+        w,
+        h,
+        free: (t) => t.copyWith(
+          position: Offset(t.position.dx * sx, t.position.dy * sy),
+          scale: t.scale * layerScale,
+        ),
+      ),
+    );
   }
 
   /// Resize image: the whole picture to [width]×[height] in one undo step -
@@ -450,8 +441,9 @@ class EditorController extends Notifier<EditorState> {
   }
 
   /// Resizes the canvas to [newWidth]×[newHeight] keeping the composition
-  /// centered - every layer shifts by half the size delta (a center crop or
-  /// extend, unlike [setCanvasSize]'s top-left-anchored resize).
+  /// centered - every free layer shifts by half the size delta (a center crop or
+  /// extend, unlike [setCanvasSize]'s top-left-anchored resize). A layer in a
+  /// Photo Grid cell follows its cell instead (see [applyCanvasSize]).
   void cropCanvas(int newWidth, int newHeight) {
     final project = state.project;
     final w = newWidth.clamp(
@@ -467,29 +459,23 @@ class EditorController extends Notifier<EditorState> {
       (w - project.canvasWidth) / 2,
       (h - project.canvasHeight) / 2,
     );
-    final frames = project.frames
-        .map(
-          (f) => f.copyWith(
-            layers: f.layers
-                .map(
-                  (l) => _withTransform(
-                    l,
-                    l.transform.copyWith(
-                      position: l.transform.position + shift,
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
-        )
-        .toList();
-    _commit(project.copyWith(canvasWidth: w, canvasHeight: h, frames: frames));
+    _commit(
+      applyCanvasSize(
+        project,
+        w,
+        h,
+        free: (t) => t.copyWith(position: t.position + shift),
+      ),
+    );
   }
 
   /// Crops the canvas to an arbitrary [rect] in canvas-logical space (top-left
-  /// origin). The new canvas is `rect.size` and every layer shifts by
-  /// `-rect.topLeft`, so retained content keeps its position. Used by the
-  /// freeform drag-crop; [cropCanvas] is the centered aspect-preset variant.
+  /// origin). The new canvas is `rect.size` and every free layer shifts by
+  /// `-rect.topLeft`, so retained content keeps its position. A layer in a
+  /// Photo Grid cell follows its cell instead (see [applyCanvasSize]): the cells
+  /// are shares of whatever canvas is left, so for a collage [rect] sets the
+  /// new size and not which photo stays. Used by the freeform drag-crop;
+  /// [cropCanvas] is the centered aspect-preset variant.
   void cropCanvasRect(Rect rect) {
     final project = state.project;
     final w = rect.width.round().clamp(
@@ -506,23 +492,14 @@ class EditorController extends Notifier<EditorState> {
         shift == Offset.zero) {
       return;
     }
-    final frames = project.frames
-        .map(
-          (f) => f.copyWith(
-            layers: f.layers
-                .map(
-                  (l) => _withTransform(
-                    l,
-                    l.transform.copyWith(
-                      position: l.transform.position + shift,
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
-        )
-        .toList();
-    _commit(project.copyWith(canvasWidth: w, canvasHeight: h, frames: frames));
+    _commit(
+      applyCanvasSize(
+        project,
+        w,
+        h,
+        free: (t) => t.copyWith(position: t.position + shift),
+      ),
+    );
   }
 
   void updateTextLayer(
