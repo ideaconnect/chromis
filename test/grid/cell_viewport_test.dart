@@ -14,9 +14,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Each Photo Grid cell behaving as its own viewport: an empty one invites a
-/// photo, a filled one answers taps only where it is actually visible, a photo
-/// cannot be panned out of its cell, and dropping one over a neighbour swaps
-/// them.
+/// photo, a filled one answers taps only where it is actually visible, and a
+/// photo cannot be panned out of its cell. `moveLayerToCell`, which swaps two
+/// photos, is tested here on the controller; the drag that calls it is in
+/// `drag_swap_test.dart`.
 void main() {
   const side = 400.0;
   const canvas = Size(side, side);
