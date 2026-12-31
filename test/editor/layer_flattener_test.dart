@@ -1,11 +1,12 @@
-import 'dart:ui' show Offset, Size;
+import 'dart:ui' show Offset, Rect;
 
 import 'package:chromis/core/models/frame.dart';
+import 'package:chromis/core/models/grid.dart';
 import 'package:chromis/core/models/layer.dart';
 import 'package:chromis/core/models/layer_transform.dart';
 import 'package:chromis/core/models/project.dart';
-import 'package:chromis/core/rendering/canvas_geometry.dart';
 import 'package:chromis/features/editor/services/layer_flattener.dart';
+import 'package:chromis/features/grid/grid_templates.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Which layers a merge folds together, and what the replacement has to be.
@@ -120,19 +121,47 @@ void main() {
     });
   });
 
-  test('canvasCoverScale maps a canvas-sized image back 1:1', () {
-    // The merged PNG has the canvas aspect, so it must land at exactly the
-    // scale that re-covers the canvas - otherwise merging would resize the
-    // composition it just captured.
-    for (final size in const [
-      Size(1080, 1080),
-      Size(1080, 1920),
-      Size(2000, 800),
-    ]) {
-      final w = size.width.toInt();
-      final h = size.height.toInt();
-      expect(LayerFlattener.canvasCoverScale(w, h), photoFitScale(size, w, h));
-    }
+  // What the picture of a cell is good for is in merge_in_cell_test.dart.
+  group('mergeArea', () {
+    Rect areaOf(String? cellId, {GridSpec? grid, int side = 1080}) =>
+        LayerFlattener.mergeArea(
+          Project(
+            id: 'p',
+            name: 'p',
+            canvasWidth: side,
+            canvasHeight: side,
+            frames: const [],
+            grid: grid,
+            createdAt: DateTime(2024),
+          ),
+          [img('a', cellId: cellId), img('b', cellId: cellId)],
+        );
+    final columns = GridSpec(root: defaultGridTemplate(2).root);
+    const canvas = Rect.fromLTWH(0, 0, 1080, 1080);
+
+    test('is the cell the layers lie in', () {
+      expect(
+        areaOf('c1', grid: columns),
+        const Rect.fromLTWH(546, 12, 522, 1056),
+      );
+    });
+
+    test('is the canvas for free layers', () {
+      expect(areaOf(null), canvas);
+      expect(areaOf(null, grid: columns), canvas);
+      expect(areaOf('c9', grid: columns), canvas, reason: 'an unknown cell');
+    });
+
+    test('is the canvas for a cell without an area', () {
+      expect(
+        areaOf(
+          'c0',
+          grid: columns.copyWith(borderWidth: 80, outerMargin: 80),
+          side: 60,
+        ),
+        const Rect.fromLTWH(0, 0, 60, 60),
+      );
+    });
   });
 
   test('mergedName marks the bottom layer as merged', () {
