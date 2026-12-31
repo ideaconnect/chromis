@@ -11,7 +11,10 @@ import '../../core/rendering/canvas_geometry.dart';
 ///
 /// Every path that reshapes a Photo Grid - swapping template, changing the
 /// photo count, dragging a divider - goes through [applyGridSpec], so cell
-/// content follows its cell by one definition instead of three.
+/// content follows its cell by one definition instead of three. The cells are
+/// shares of the canvas, so a new canvas reshapes them too: Canvas size and the
+/// crops go through [applyCanvasSize], Resize image through
+/// `resizeProjectGeometry`, which also scales the borders.
 ///
 /// The mapping is computed from the rects BEFORE and AFTER the change, never
 /// incrementally, so repeated changes cannot accumulate float drift or slowly
@@ -86,6 +89,53 @@ Project applyGridSpec(Project project, GridSpec next) {
         frame.copyWith(
           layers: [
             for (final layer in frame.layers) ?_refit(layer, before, after),
+          ],
+        ),
+    ],
+  );
+}
+
+/// [project] on a canvas of [width] x [height], its grid as it is: every layer
+/// in a cell follows that cell from its old rect to its new one, and [free]
+/// says where any other layer goes.
+///
+/// A layer is in a cell when its `cellId` names a cell of this grid, whatever
+/// kind of layer it is, hidden or not, in every frame. A `cellId` the grid does
+/// not have counts as free, as it does for both painters. So does a cell without
+/// an area, before or after: borders wider than a small canvas has room for
+/// leave some, and a refit into one would give the layer the scale 0, which no
+/// later canvas could undo.
+Project applyCanvasSize(
+  Project project,
+  int width,
+  int height, {
+  required LayerTransform Function(LayerTransform) free,
+}) {
+  final grid = project.grid;
+  Map<String, Rect> cellsOn(int w, int h) => grid == null
+      ? const {}
+      : layoutGrid(grid, Size(w.toDouble(), h.toDouble())).cells;
+  final before = cellsOn(project.canvasWidth, project.canvasHeight);
+  final after = cellsOn(width, height);
+
+  LayerTransform moved(Layer layer) {
+    final from = before[layer.cellId];
+    final to = after[layer.cellId];
+    if (from == null || to == null || from.isEmpty || to.isEmpty) {
+      return free(layer.transform);
+    }
+    return refitToCell(layer.transform, from, to);
+  }
+
+  return project.copyWith(
+    canvasWidth: width,
+    canvasHeight: height,
+    frames: [
+      for (final frame in project.frames)
+        frame.copyWith(
+          layers: [
+            for (final layer in frame.layers)
+              _withTransform(layer, moved(layer)),
           ],
         ),
     ],
