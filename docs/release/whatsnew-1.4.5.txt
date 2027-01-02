@@ -1,0 +1,42 @@
+<en-US>
+• Photo grid: photos keep their zoom when you change the layout, and no gaps appear after a crop or a new border or canvas size.
+• Drag a photo onto another one to swap them, in every layout.
+• Your work is safer: every change to a photo grid is saved, and starting a new project no longer affects the open one.
+• Photos you take while Android closes the app in the background are no longer lost.
+• Clear messages when a photo can't be opened or a project can't be saved.
+</en-US>
+<pl-PL>
+• Siatka zdjęć: zdjęcia zachowują powiększenie przy zmianie układu, a po kadrowaniu, zmianie ramki lub rozmiaru płótna nie powstają luki.
+• Przeciągnij zdjęcie na inne, aby zamienić je miejscami - w każdym układzie.
+• Twoja praca jest bezpieczniejsza: każda zmiana siatki się zapisuje, a nowy projekt nie wpływa już na otwarty.
+• Zdjęcia zrobione, gdy Android zamknął aplikację w tle, już nie przepadają.
+• Jasne komunikaty, gdy nie da się otworzyć zdjęcia lub zapisać projektu.
+</pl-PL>
+<de-DE>
+• Fotoraster: Fotos behalten ihren Zoom, wenn du das Layout wechselst, und nach Zuschnitt, neuem Rahmen oder neuer Leinwandgröße bleiben keine Lücken.
+• Zieh ein Foto auf ein anderes, um beide zu tauschen - in jedem Layout.
+• Deine Arbeit ist sicherer: Jede Änderung am Raster wird gespeichert, und ein neues Projekt lässt das offene unberührt.
+• Fotos gehen nicht mehr verloren, wenn Android die App im Hintergrund beendet.
+• Klare Hinweise, wenn Öffnen oder Speichern nicht klappt.
+</de-DE>
+<es-ES>
+• Cuadrícula de fotos: las fotos mantienen su zoom al cambiar de diseño y no quedan huecos tras recortar o cambiar el borde o el lienzo.
+• Arrastra una foto sobre otra para intercambiarlas, en cualquier diseño.
+• Tu trabajo está más seguro: cada cambio en la cuadrícula se guarda y un proyecto nuevo ya no afecta al que está abierto.
+• Las fotos que haces mientras Android cierra la app en segundo plano ya no se pierden.
+• Avisos claros si no se puede abrir una foto o guardar un proyecto.
+</es-ES>
+<fr-FR>
+• Grille photo : les photos gardent leur zoom quand la disposition change, sans vide après un recadrage ou une nouvelle bordure ou taille de toile.
+• Glissez une photo sur une autre pour les échanger, dans toutes les dispositions.
+• Travail mieux protégé : chaque changement de la grille est enregistré, et un nouveau projet ne touche plus à celui qui est ouvert.
+• Les photos prises pendant qu'Android ferme l'appli ne sont plus perdues.
+• Message clair si une photo ou un enregistrement échoue.
+</fr-FR>
+<cs-CZ>
+• Mřížka fotek: fotky si při změně rozvržení drží přiblížení a po oříznutí, změně okraje nebo velikosti plátna nevznikají mezery.
+• Přetáhni fotku na jinou a vyměň je, v každém rozvržení.
+• Tvoje práce je ve větším bezpečí: každá změna mřížky se uloží a nový projekt už neovlivní ten otevřený.
+• Fotky pořízené ve chvíli, kdy Android ukončí aplikaci na pozadí, se už neztratí.
+• Jasná hlášení, když fotku nejde otevřít nebo projekt uložit.
+</cs-CZ>
